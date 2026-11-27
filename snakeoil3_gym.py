@@ -127,6 +127,24 @@ DEFAULT_PARAMS= {
     'reverse_steps': 100,       # int, steps to drive in reverse gear.
     'reverse_accel': 0.5,       # throttle while reversing.
     'reverse_steer_gain': 1.0,  # steer = -gain*angle while reversing (inverted).
+    # -- Damage avoidance (spec 0019). The defaults below are neutral: the driver
+    #    behaves exactly as without them; CMA-ES tunes them later. --
+    # Speed-dependent braking: decel(v) = decel_low + k*v^2 below decel_ref_speed
+    # (aero downforce grows with v^2), = decel above it; k makes it continuous.
+    # Integrated exactly in braking_speed(). decel_low >= decel -> constant decel (off).
+    'decel_low': 30.0,          # m/s^2, assumed braking deceleration at standstill.
+    'decel_ref_speed': 150.0,   # km/h, speed from which the full 'decel' is reached.
+    # Wall guard: on track with edge_pos < |trackPos| <= 1 and moving outward,
+    # s = (|trackPos| - edge_pos) / (1 - edge_pos) in 0..1. edge_pos >= 1 -> off.
+    'edge_pos': 1.0,            # |trackPos| above which the guard acts.
+    'edge_speed_drop': 30.0,    # km/h, target speed <= speedX - edge_speed_drop*s (brakes).
+    'edge_steer_gain': 0.3,     # extra steer toward the centre per unit of s.
+    # High-speed brake smoothing (less nose dive -> less bottoming out).
+    # Above brake_smooth_speed: brake <= brake_max_hs and brake rises by at most
+    # brake_rate_max per step (release is immediate). Both 1.0 -> off.
+    'brake_smooth_speed': 200.0,  # km/h, smoothing acts above this speedX.
+    'brake_rate_max': 1.0,      # max brake increase per step (~20 ms).
+    'brake_max_hs': 1.0,        # brake cap above brake_smooth_speed.
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -639,7 +657,8 @@ class TelemetryLogger():
     columns= ['step', 'curLapTime', 'lastLapTime', 'distFromStart',
               'distRaced', 'speedX', 'speedY', 'trackPos', 'angle',
               'track_ahead', 'track_min', 'rpm', 'gear', 'damage',
-              'steer', 'accel', 'brake', 'gear_cmd']
+              'steer', 'accel', 'brake', 'gear_cmd',
+              'z', 'speedZ']  # spec 0019: appended at the end, old readers unaffected.
 
     def __init__(self, path):
         self.path= path
@@ -684,7 +703,8 @@ class TelemetryLogger():
                          tpos, S.get('angle', ''), track_ahead, track_min,
                          S.get('rpm', ''), S.get('gear', ''), damage,
                          R.get('steer', ''), R.get('accel', ''),
-                         R.get('brake', ''), R.get('gear', '')])
+                         R.get('brake', ''), R.get('gear', ''),
+                         S.get('z', ''), S.get('speedZ', '')])
         if self.steps % LOG_FLUSH_EVERY == 0:
             self.f.flush()
         # -- Summary bookkeeping --
@@ -753,6 +773,38 @@ class TelemetryLogger():
         finally:
             print(self.summary())
 
+def braking_speed(v_c, d, decel, decel_low, v_ref):
+    '''Highest speed (m/s) from which the car can slow down to v_c (m/s) within
+    d (m), spec 0019. All speeds in m/s, decelerations in m/s^2.
+    Model: a(v) = a0 + k*v^2 for v < v_ref, a(v) = decel for v >= v_ref,
+    with a0 = decel_low and k = (decel - a0) / v_ref^2 (continuous at v_ref).
+    Braking distance from v down to v_c is integral(v dv / a(v)); inverted:
+      below v_ref: v^2 = ((a0 + k*v_c^2) * exp(2*k*d) - a0) / k   for d <= d1,
+      d1 = ln(decel / (a0 + k*v_c^2)) / (2*k) = distance from v_ref down to v_c;
+      beyond d1:   v^2 = v_ref^2 + 2*decel*(d - d1)  (constant decel part).
+    decel_low >= decel (or v_c >= v_ref) gives the old constant-decel formula
+    v^2 = v_c^2 + 2*decel*d exactly. Returns v^2 (m^2/s^2).'''
+    if decel_low >= decel or v_c >= v_ref or v_ref <= 0:
+        return v_c*v_c + 2*decel*d
+    a0= max(decel_low, 0.1)
+    k= (decel - a0) / (v_ref*v_ref)
+    a_c= a0 + k*v_c*v_c
+    d1= math.log(decel / a_c) / (2*k)
+    if d <= d1:
+        return (a_c*math.exp(2*k*d) - a0) / k
+    return v_ref*v_ref + 2*decel*(d - d1)
+
+def outward_speed(speed_x, speed_y, angle, tpos):
+    '''Lateral speed (same units as speed_x) away from the track centre line,
+    > 0 = the car is moving toward the nearer edge (spec 0019).
+    Conventions (scr_server.cpp / simuv2): trackPos > 0 = left of the centre;
+    speedX/speedY are in the car frame, speedY > 0 = to the left;
+    angle = track direction - car yaw, so angle > 0 = the car points to the
+    right of the track axis. Track-frame lateral speed (> 0 = to the left,
+    i.e. trackPos growing) = -speedX*sin(angle) + speedY*cos(angle).'''
+    v_left= -speed_x*math.sin(angle) + speed_y*math.cos(angle)
+    return v_left if tpos >= 0 else -v_left
+
 def drive_example(c, params=None):
     '''Rule-based driver (spec 0008): target speed from the range finders
     (braking-distance physics), proportional throttle/brake with ABS and
@@ -783,6 +835,7 @@ def drive_example(c, params=None):
         R['steer']= clip(-P['reverse_steer_gain'] * angle, -1, 1)
         R['accel']= clip(P['reverse_accel'], 0, 1)
         R['brake']= 0
+        st['brake_prev']= 0.0
         return
 
     # -- Target speed from the free distance ahead --
@@ -795,13 +848,21 @@ def drive_example(c, params=None):
                     key=lambda i: (track[i], -abs(TRACK_SENSOR_ANGLES[i])))
         ray_deg= TRACK_SENSOR_ANGLES[i_long]
     v_c= P['v_corner'] / 3.6                       # m/s
-    v2= v_c*v_c + 2*P['decel']*max(0.0, d_ahead - P['dist_margin'])
+    v2= braking_speed(v_c, max(0.0, d_ahead - P['dist_margin']), P['decel'],
+                      P['decel_low'], P['decel_ref_speed'] / 3.6)
     v_target= math.sqrt(max(0.0, v2)) * 3.6        # km/h
     v_target-= P['curv_speed_gain'] * abs(ray_deg)
     v_target= clip(v_target, P['v_min'], P['v_max'])
     offtrack= abs(tpos) > 1.0
     if offtrack:
         v_target= min(v_target, P['offtrack_speed'])
+    # Wall guard (spec 0019): near the edge and still moving outward -> slow
+    # down below the current speed and steer back toward the centre.
+    edge_s= 0.0
+    if (not offtrack and P['edge_pos'] < 1.0 and abs(tpos) > P['edge_pos']
+            and outward_speed(speed, S.get('speedY', 0.0), angle, tpos) > 0):
+        edge_s= (abs(tpos) - P['edge_pos']) / (1.0 - P['edge_pos'])
+        v_target= min(v_target, speed - P['edge_speed_drop']*edge_s)
 
     # -- Steering --
     pos_gain= P['offtrack_pos_gain'] if offtrack else P['steer_pos_gain']
@@ -809,6 +870,9 @@ def drive_example(c, params=None):
     if not offtrack:
         # Negative sensor angle = left, positive steer = left.
         steer-= P['steer_ray_gain'] * math.radians(ray_deg)
+    if edge_s > 0:
+        # Toward the centre: trackPos > 0 (left) -> steer right (< 0).
+        steer-= math.copysign(P['edge_steer_gain']*edge_s, tpos)
     R['steer']= clip(steer, -1, 1)
 
     # -- Throttle / brake --
@@ -832,6 +896,11 @@ def drive_example(c, params=None):
         slip= ((wsv[2] + wsv[3]) / 2 * rr - v_ms) / v_ms
         if slip > P['tcs_slip']:
             accel*= clip(1 - P['tcs_gain']*(slip - P['tcs_slip']), 0, 1)
+    # High-speed brake smoothing (spec 0019): cap and rate-limit the rise.
+    if brake > 0 and speed > P['brake_smooth_speed']:
+        brake= min(brake, P['brake_max_hs'],
+                   st.get('brake_prev', 0.0) + P['brake_rate_max'])
+    st['brake_prev']= brake
     R['accel']= accel
     R['brake']= brake
 

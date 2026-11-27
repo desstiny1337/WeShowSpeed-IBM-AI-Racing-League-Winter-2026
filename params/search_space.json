@@ -1,5 +1,5 @@
 {
-    "_comment": "CMA-ES search space for train_cma.py (spec 0010, bounds widened in 0011): {param: [low, high]}. Keys starting with _ are ignored. Params not listed are fixed from --base.",
+    "_comment": "CMA-ES search space for train_cma.py (spec 0010, bounds widened in 0011, damage avoidance params added in 0019): {param: [low, high]}. Keys starting with _ are ignored. Params not listed are fixed from --base.",
     "v_corner": [40.0, 160.0],
     "decel": [6.0, 30.0],
     "dist_margin": [0.0, 40.0],
@@ -17,5 +17,13 @@
     "gear_up_rpm": [15000.0, 18600.0],
     "gear_down_rpm": [7000.0, 13000.0],
     "offtrack_speed": [20.0, 100.0],
-    "offtrack_pos_gain": [0.1, 1.0]
+    "offtrack_pos_gain": [0.1, 1.0],
+    "decel_low": [5.0, 40.0],
+    "decel_ref_speed": [60.0, 300.0],
+    "edge_pos": [0.5, 1.2],
+    "edge_speed_drop": [0.0, 80.0],
+    "edge_steer_gain": [0.0, 1.0],
+    "brake_smooth_speed": [120.0, 300.0],
+    "brake_rate_max": [0.02, 1.5],
+    "brake_max_hs": [0.4, 1.2]
 }
