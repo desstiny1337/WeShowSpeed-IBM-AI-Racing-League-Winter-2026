@@ -83,43 +83,43 @@ GEAR_LEARN_MIN_STEPS= 10     # Learn a ratio only after this many steps in the s
 GEAR_LEARN_MIN_SPEED= 20.0   # km/h, learn a ratio only above this speed.
 GEAR_LEARN_RATE= 0.2         # Weight of a new sample in the ratio's running average.
 
-# == Driver parameters (spec 0008; values from CMA-ES run4, spec 0018) ==
+# == Driver parameters (spec 0008; values from CMA-ES run7b, spec 0022) ==
 # Every tunable number of drive_example() lives here. Override any subset with
-# --params <file.json>. params/run4_best.json = these values (run3_best.json = previous
-# defaults, spec 0015); params/default.json =
+# --params <file.json>. params/run7b_best.json = these values (run4_best.json and
+# run3_best.json = previous defaults, specs 0018 and 0015); params/default.json =
 # the hand-tuned spec 0008 baseline (training reference). Units: speeds km/h, distances m.
 DEFAULT_PARAMS= {
     # -- Target speed from the track range finders --
     'v_max': 300.0,             # km/h, upper clamp of the target speed.
     'v_min': 50.0,              # km/h, lower clamp of the target speed while on track.
-    'v_corner': 57.752001020552015,           # km/h, speed we want to have when reaching the obstacle seen ahead.
-    'decel': 27.878414834990394,              # m/s^2, assumed braking deceleration in v^2 = v_corner^2 + 2*decel*d.
-    'dist_margin': 15.511348189467423,        # m, safety margin subtracted from the free distance ahead.
-    'ahead_halfwidth': 5,       # int, distance ahead = max(track[9-k .. 9+k]) (k=2 -> +-1 deg).
-    'curv_speed_gain': 8.325583762439247e-05,     # km/h subtracted per degree of the longest-ray direction (0 = off).
+    'v_corner': 128.2933368265846,           # km/h, speed we want to have when reaching the obstacle seen ahead.
+    'decel': 25.761947644520596,              # m/s^2, assumed braking deceleration in v^2 = v_corner^2 + 2*decel*d.
+    'dist_margin': 18.928203991516817,        # m, safety margin subtracted from the free distance ahead.
+    'ahead_halfwidth': 3,       # int, distance ahead = max(track[9-k .. 9+k]) (k=2 -> +-1 deg).
+    'curv_speed_gain': 0.012827017661897134,     # km/h subtracted per degree of the longest-ray direction (0 = off).
     # -- Throttle / brake --
-    'accel_gain': 0.10426941535712027,          # throttle per km/h below (target + brake_hyst).
-    'brake_gain': 0.2402250043132813,          # brake per km/h above target (10 km/h over -> full brake).
+    'accel_gain': 0.12918126709684677,          # throttle per km/h below (target + brake_hyst).
+    'brake_gain': 0.0902501844840245,          # brake per km/h above target (10 km/h over -> full brake).
     'brake_hyst': 2.0,          # km/h, dead band above target before braking starts.
     'wheel_radius_front': 0.3024,  # m, car1-ow1 front wheel (12" rim + 150 mm tyre).
     'wheel_radius_rear': 0.3151,   # m, car1-ow1 rear wheel (13" rim + 150 mm tyre).
-    'abs_slip': 0.060367580055072353,           # ABS: wheel slip (v_car - v_wheel)/v_car above which brake is reduced.
-    'abs_gain': 4.145926782177537,           # ABS: brake *= 1 - abs_gain*(slip - abs_slip), clipped to 0..1.
+    'abs_slip': 0.07657556655466558,           # ABS: wheel slip (v_car - v_wheel)/v_car above which brake is reduced.
+    'abs_gain': 5.816066291045122,          # ABS: brake *= 1 - abs_gain*(slip - abs_slip), clipped to 0..1.
     'abs_min_speed': 10.0,      # km/h, ABS is off below this speed.
-    'tcs_slip': 0.0920453641602677,           # TCS: rear slip (v_wheel - v_car)/v_car above which throttle is reduced.
-    'tcs_gain': 3.9660492012787345,           # TCS: accel *= 1 - tcs_gain*(slip - tcs_slip), clipped to 0..1.
+    'tcs_slip': 0.1143934200389853,           # TCS: rear slip (v_wheel - v_car)/v_car above which throttle is reduced.
+    'tcs_gain': 5.352752730028759,          # TCS: accel *= 1 - tcs_gain*(slip - tcs_slip), clipped to 0..1.
     'tcs_min_speed': 10.0,      # km/h, TCS is off below this speed (lets the car launch).
     # -- Steering (steer > 0 = left) --
-    'steer_angle_gain': 1.5810842554700182,  # steer per rad of 'angle' (old value 15/PI).
-    'steer_pos_gain': 0.10390953889830494,     # steer per unit of trackPos (pulls to the centre).
-    'steer_ray_gain': 2.9285829425079637,     # steer per rad toward the longest range finder (0 = off).
+    'steer_angle_gain': 1.5969074150131277,  # steer per rad of 'angle' (old value 15/PI).
+    'steer_pos_gain': 0.15992568152446754,     # steer per unit of trackPos (pulls to the centre).
+    'steer_ray_gain': 2.9998763135355535,    # steer per rad toward the longest range finder (0 = off).
     # -- Gears (by rpm; car1-ow1 rev limiter 18700) --
-    'gear_up_rpm': 18596.269291505545,     # shift up above this rpm.
-    'gear_down_rpm': 11772.564084414826,  # shift down below this rpm.
+    'gear_up_rpm': 18594.21735673578,     # shift up above this rpm.
+    'gear_down_rpm': 10942.09844436409, # shift down below this rpm.
     'gear_max': 6,              # int, highest gear used (1..6).
     # -- Off-track recovery (|trackPos| > 1) --
-    'offtrack_speed': 74.94514524264667,     # km/h, target speed cap while off track.
-    'offtrack_pos_gain': 0.5428221356621783,  # steer per unit of trackPos while off track (replaces steer_pos_gain).
+    'offtrack_speed': 80.10220445364011,     # km/h, target speed cap while off track.
+    'offtrack_pos_gain': 0.11697831741142134, # steer per unit of trackPos while off track (replaces steer_pos_gain).
     # -- Stuck recovery (reverse) --
     'stuck_speed': 5.0,         # km/h, |speedX| below this counts as not moving.
     'stuck_angle': 0.5236,      # rad (30 deg), |angle| above this counts as badly turned.
@@ -127,41 +127,42 @@ DEFAULT_PARAMS= {
     'reverse_steps': 100,       # int, steps to drive in reverse gear.
     'reverse_accel': 0.5,       # throttle while reversing.
     'reverse_steer_gain': 1.0,  # steer = -gain*angle while reversing (inverted).
-    # -- Damage avoidance (spec 0019). The defaults below are neutral: the driver
-    #    behaves exactly as without them; CMA-ES tunes them later. --
+    # -- Damage avoidance (spec 0019). Neutral values (= mechanism off) are given
+    #    per parameter; since spec 0022 decel_low, brake_rate_max and brake_max_hs
+    #    are at "off", the wall guard is on (edge_pos < 1). --
     # Speed-dependent braking: decel(v) = decel_low + k*v^2 below decel_ref_speed
     # (aero downforce grows with v^2), = decel above it; k makes it continuous.
     # Integrated exactly in braking_speed(). decel_low >= decel -> constant decel (off).
-    'decel_low': 30.0,          # m/s^2, assumed braking deceleration at standstill.
-    'decel_ref_speed': 150.0,   # km/h, speed from which the full 'decel' is reached.
+    'decel_low': 39.94608799677659,          # m/s^2, assumed braking deceleration at standstill.
+    'decel_ref_speed': 280.07236207655575,   # km/h, speed from which the full 'decel' is reached.
     # Wall guard: on track with edge_pos < |trackPos| <= 1 and moving outward,
     # s = (|trackPos| - edge_pos) / (1 - edge_pos) in 0..1. edge_pos >= 1 -> off.
-    'edge_pos': 1.0,            # |trackPos| above which the guard acts.
-    'edge_speed_drop': 30.0,    # km/h, target speed <= speedX - edge_speed_drop*s (brakes).
-    'edge_steer_gain': 0.3,     # extra steer toward the centre per unit of s.
+    'edge_pos': 0.9131387794759882,            # |trackPos| above which the guard acts.
+    'edge_speed_drop': 79.80436524825863,    # km/h, target speed <= speedX - edge_speed_drop*s (brakes).
+    'edge_steer_gain': 0.928080640455995,     # extra steer toward the centre per unit of s.
     # High-speed brake smoothing (less nose dive -> less bottoming out).
     # Above brake_smooth_speed: brake <= brake_max_hs and brake rises by at most
-    # brake_rate_max per step (release is immediate). Both 1.0 -> off.
-    'brake_smooth_speed': 200.0,  # km/h, smoothing acts above this speedX.
-    'brake_rate_max': 1.0,      # max brake increase per step (~20 ms).
-    'brake_max_hs': 1.0,        # brake cap above brake_smooth_speed.
-    # -- Per-corner speed (spec 0020). Defaults are neutral, as in spec 0019. --
+    # brake_rate_max per step (release is immediate). Both >= 1.0 -> off.
+    'brake_smooth_speed': 249.13340557843895,  # km/h, smoothing acts above this speedX.
+    'brake_rate_max': 1.0615408413913392,      # max brake increase per step (~20 ms).
+    'brake_max_hs': 1.0898626391115014,        # brake cap above brake_smooth_speed.
+    # -- Per-corner speed (spec 0020; on since spec 0022). --
     # Corner speed from geometry: R = centre-line radius of the tightest corner
     # seen by the range finders (corner_radius()); the speed to reach at the
     # obstacle ahead becomes v_geo = 3.6*sqrt(corner_k*R) + corner_offset (km/h,
     # clipped to v_min..v_max) instead of v_corner. corner_k <= 0 -> off.
-    'corner_k': 0.0,            # m/s^2, lateral acceleration assumed in corners (v^2 = k*R).
-    'corner_offset': 0.0,       # km/h added to v_geo.
+    'corner_k': 27.97223988815476,            # m/s^2, lateral acceleration assumed in corners (v^2 = k*R).
+    'corner_offset': -29.844211003877362,       # km/h added to v_geo.
     # Learning over laps: a "bad event" (damage grew, |trackPos| > learn_edge_pos
     # or |angle| > learn_slip_angle) at distFromStart p and speed v sets a speed
     # cap v - learn_down on the bins of [p - learn_back, p]; the target speed
     # then respects the caps ahead with the braking model. learn_down <= 0 -> off.
-    'learn_down': 0.0,          # km/h, cap = speed at the event - learn_down.
-    'learn_up': 5.0,            # km/h, caps without an event during a lap rise by this at the line.
-    'learn_back': 50.0,         # m, distance before the event that gets the cap too.
-    'learn_bin': 10.0,          # m, length of one distFromStart bin.
-    'learn_edge_pos': 1.0,      # |trackPos| above this is a bad event.
-    'learn_slip_angle': 0.35,   # rad (20 deg), |angle| above this is a bad event.
+    'learn_down': 17.08222693070614,          # km/h, cap = speed at the event - learn_down.
+    'learn_up': 13.256825056448495,            # km/h, caps without an event during a lap rise by this at the line.
+    'learn_back': 41.46888542881467,         # m, distance before the event that gets the cap too.
+    'learn_bin': 10.593143782376615,          # m, length of one distFromStart bin.
+    'learn_edge_pos': 1.106377565036159,      # |trackPos| above this is a bad event.
+    'learn_slip_angle': 0.8644889648368502,   # rad (~50 deg), |angle| above this is a bad event.
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
