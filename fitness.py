@@ -76,6 +76,8 @@ SIM_EXIT_GRACE_S= 1.0     # s to let the driver exit by itself after the simulat
                           # after that (and no ***shutdown*** seen) = sim_crash.
 SIM_CRASH_MARKER= 'Segmentation fault'  # printed by the `torcs` shell wrapper when torcs-bin crashes.
 MIN_ROWS= 10              # fewer CSV rows than this = no data.
+LAP_RESET_DROP_S= 1.0     # curLapTime falling by more than this between rows = lap clock reset (spec 0021).
+LAP_RESET_WINDOW= 10      # rows after a reset in which a lastLapTime change belongs to the same lap.
 BASE_PORT= 3001           # scr_server driver idx N listens on BASE_PORT + N.
 MAX_SCR_IDX= 9            # scr_server supports driver idx 0..9.
 
@@ -125,13 +127,27 @@ def analyze(rows, laps, server_stopped=False):
     m= {'rows': len(rows), 'sim_time_s': len(rows) / float(STEPS_PER_S)}
     lap_times= []
     prev_last= None
+    prev_cur= None
+    reset_row= -LAP_RESET_WINDOW - 1  # row index of the last lap counted by a curLapTime reset
     off_steps, off_events, was_off= 0, 0, False
-    for r in rows:
+    for i, r in enumerate(rows):
         last= r['lastLapTime']
-        # Same rule as TelemetryLogger: a lap is done when lastLapTime changes to a new positive value.
-        if prev_last is not None and last != prev_last and last > 0:
+        cur= r['curLapTime']
+        # A lap is done when lastLapTime changes to a new positive value, or (spec 0021)
+        # when the lap clock resets while lastLapTime > 0: two laps can take exactly the
+        # same time (deterministic sim + per-lap learning), then lastLapTime does not change.
+        changed= prev_last is not None and last != prev_last and last > 0
+        reset= prev_cur is not None and prev_cur - cur > LAP_RESET_DROP_S and last > 0
+        if changed and i - reset_row <= LAP_RESET_WINDOW:
+            lap_times[-1]= last          # lastLapTime arrived just after the reset: same lap.
+            reset_row= -LAP_RESET_WINDOW - 1
+        elif changed:
             lap_times.append(last)
+        elif reset:
+            lap_times.append(last)
+            reset_row= i
         prev_last= last
+        prev_cur= cur
         off= abs(r['trackPos']) > OFFTRACK_TRACKPOS
         if off:
             off_steps+= 1

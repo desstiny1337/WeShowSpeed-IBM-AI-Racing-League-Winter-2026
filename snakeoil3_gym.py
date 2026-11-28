@@ -83,43 +83,43 @@ GEAR_LEARN_MIN_STEPS= 10     # Learn a ratio only after this many steps in the s
 GEAR_LEARN_MIN_SPEED= 20.0   # km/h, learn a ratio only above this speed.
 GEAR_LEARN_RATE= 0.2         # Weight of a new sample in the ratio's running average.
 
-# == Driver parameters (spec 0008; values from CMA-ES run4, spec 0018) ==
+# == Driver parameters (spec 0008; values from CMA-ES run7b, spec 0022) ==
 # Every tunable number of drive_example() lives here. Override any subset with
-# --params <file.json>. params/run4_best.json = these values (run3_best.json = previous
-# defaults, spec 0015); params/default.json =
+# --params <file.json>. params/run7b_best.json = these values (run4_best.json and
+# run3_best.json = previous defaults, specs 0018 and 0015); params/default.json =
 # the hand-tuned spec 0008 baseline (training reference). Units: speeds km/h, distances m.
 DEFAULT_PARAMS= {
     # -- Target speed from the track range finders --
     'v_max': 300.0,             # km/h, upper clamp of the target speed.
     'v_min': 50.0,              # km/h, lower clamp of the target speed while on track.
-    'v_corner': 57.752001020552015,           # km/h, speed we want to have when reaching the obstacle seen ahead.
-    'decel': 27.878414834990394,              # m/s^2, assumed braking deceleration in v^2 = v_corner^2 + 2*decel*d.
-    'dist_margin': 15.511348189467423,        # m, safety margin subtracted from the free distance ahead.
-    'ahead_halfwidth': 5,       # int, distance ahead = max(track[9-k .. 9+k]) (k=2 -> +-1 deg).
-    'curv_speed_gain': 8.325583762439247e-05,     # km/h subtracted per degree of the longest-ray direction (0 = off).
+    'v_corner': 128.2933368265846,           # km/h, speed we want to have when reaching the obstacle seen ahead.
+    'decel': 25.761947644520596,              # m/s^2, assumed braking deceleration in v^2 = v_corner^2 + 2*decel*d.
+    'dist_margin': 18.928203991516817,        # m, safety margin subtracted from the free distance ahead.
+    'ahead_halfwidth': 3,       # int, distance ahead = max(track[9-k .. 9+k]) (k=2 -> +-1 deg).
+    'curv_speed_gain': 0.012827017661897134,     # km/h subtracted per degree of the longest-ray direction (0 = off).
     # -- Throttle / brake --
-    'accel_gain': 0.10426941535712027,          # throttle per km/h below (target + brake_hyst).
-    'brake_gain': 0.2402250043132813,          # brake per km/h above target (10 km/h over -> full brake).
+    'accel_gain': 0.12918126709684677,          # throttle per km/h below (target + brake_hyst).
+    'brake_gain': 0.0902501844840245,          # brake per km/h above target (10 km/h over -> full brake).
     'brake_hyst': 2.0,          # km/h, dead band above target before braking starts.
     'wheel_radius_front': 0.3024,  # m, car1-ow1 front wheel (12" rim + 150 mm tyre).
     'wheel_radius_rear': 0.3151,   # m, car1-ow1 rear wheel (13" rim + 150 mm tyre).
-    'abs_slip': 0.060367580055072353,           # ABS: wheel slip (v_car - v_wheel)/v_car above which brake is reduced.
-    'abs_gain': 4.145926782177537,           # ABS: brake *= 1 - abs_gain*(slip - abs_slip), clipped to 0..1.
+    'abs_slip': 0.07657556655466558,           # ABS: wheel slip (v_car - v_wheel)/v_car above which brake is reduced.
+    'abs_gain': 5.816066291045122,          # ABS: brake *= 1 - abs_gain*(slip - abs_slip), clipped to 0..1.
     'abs_min_speed': 10.0,      # km/h, ABS is off below this speed.
-    'tcs_slip': 0.0920453641602677,           # TCS: rear slip (v_wheel - v_car)/v_car above which throttle is reduced.
-    'tcs_gain': 3.9660492012787345,           # TCS: accel *= 1 - tcs_gain*(slip - tcs_slip), clipped to 0..1.
+    'tcs_slip': 0.1143934200389853,           # TCS: rear slip (v_wheel - v_car)/v_car above which throttle is reduced.
+    'tcs_gain': 5.352752730028759,          # TCS: accel *= 1 - tcs_gain*(slip - tcs_slip), clipped to 0..1.
     'tcs_min_speed': 10.0,      # km/h, TCS is off below this speed (lets the car launch).
     # -- Steering (steer > 0 = left) --
-    'steer_angle_gain': 1.5810842554700182,  # steer per rad of 'angle' (old value 15/PI).
-    'steer_pos_gain': 0.10390953889830494,     # steer per unit of trackPos (pulls to the centre).
-    'steer_ray_gain': 2.9285829425079637,     # steer per rad toward the longest range finder (0 = off).
+    'steer_angle_gain': 1.5969074150131277,  # steer per rad of 'angle' (old value 15/PI).
+    'steer_pos_gain': 0.15992568152446754,     # steer per unit of trackPos (pulls to the centre).
+    'steer_ray_gain': 2.9998763135355535,    # steer per rad toward the longest range finder (0 = off).
     # -- Gears (by rpm; car1-ow1 rev limiter 18700) --
-    'gear_up_rpm': 18596.269291505545,     # shift up above this rpm.
-    'gear_down_rpm': 11772.564084414826,  # shift down below this rpm.
+    'gear_up_rpm': 18594.21735673578,     # shift up above this rpm.
+    'gear_down_rpm': 10942.09844436409, # shift down below this rpm.
     'gear_max': 6,              # int, highest gear used (1..6).
     # -- Off-track recovery (|trackPos| > 1) --
-    'offtrack_speed': 74.94514524264667,     # km/h, target speed cap while off track.
-    'offtrack_pos_gain': 0.5428221356621783,  # steer per unit of trackPos while off track (replaces steer_pos_gain).
+    'offtrack_speed': 80.10220445364011,     # km/h, target speed cap while off track.
+    'offtrack_pos_gain': 0.11697831741142134, # steer per unit of trackPos while off track (replaces steer_pos_gain).
     # -- Stuck recovery (reverse) --
     'stuck_speed': 5.0,         # km/h, |speedX| below this counts as not moving.
     'stuck_angle': 0.5236,      # rad (30 deg), |angle| above this counts as badly turned.
@@ -127,11 +127,64 @@ DEFAULT_PARAMS= {
     'reverse_steps': 100,       # int, steps to drive in reverse gear.
     'reverse_accel': 0.5,       # throttle while reversing.
     'reverse_steer_gain': 1.0,  # steer = -gain*angle while reversing (inverted).
+    # -- Damage avoidance (spec 0019). Neutral values (= mechanism off) are given
+    #    per parameter; since spec 0022 decel_low, brake_rate_max and brake_max_hs
+    #    are at "off", the wall guard is on (edge_pos < 1). --
+    # Speed-dependent braking: decel(v) = decel_low + k*v^2 below decel_ref_speed
+    # (aero downforce grows with v^2), = decel above it; k makes it continuous.
+    # Integrated exactly in braking_speed(). decel_low >= decel -> constant decel (off).
+    'decel_low': 39.94608799677659,          # m/s^2, assumed braking deceleration at standstill.
+    'decel_ref_speed': 280.07236207655575,   # km/h, speed from which the full 'decel' is reached.
+    # Wall guard: on track with edge_pos < |trackPos| <= 1 and moving outward,
+    # s = (|trackPos| - edge_pos) / (1 - edge_pos) in 0..1. edge_pos >= 1 -> off.
+    'edge_pos': 0.9131387794759882,            # |trackPos| above which the guard acts.
+    'edge_speed_drop': 79.80436524825863,    # km/h, target speed <= speedX - edge_speed_drop*s (brakes).
+    'edge_steer_gain': 0.928080640455995,     # extra steer toward the centre per unit of s.
+    # High-speed brake smoothing (less nose dive -> less bottoming out).
+    # Above brake_smooth_speed: brake <= brake_max_hs and brake rises by at most
+    # brake_rate_max per step (release is immediate). Both >= 1.0 -> off.
+    'brake_smooth_speed': 249.13340557843895,  # km/h, smoothing acts above this speedX.
+    'brake_rate_max': 1.0615408413913392,      # max brake increase per step (~20 ms).
+    'brake_max_hs': 1.0898626391115014,        # brake cap above brake_smooth_speed.
+    # -- Per-corner speed (spec 0020; on since spec 0022). --
+    # Corner speed from geometry: R = centre-line radius of the tightest corner
+    # seen by the range finders (corner_radius()); the speed to reach at the
+    # obstacle ahead becomes v_geo = 3.6*sqrt(corner_k*R) + corner_offset (km/h,
+    # clipped to v_min..v_max) instead of v_corner. corner_k <= 0 -> off.
+    'corner_k': 27.97223988815476,            # m/s^2, lateral acceleration assumed in corners (v^2 = k*R).
+    'corner_offset': -29.844211003877362,       # km/h added to v_geo.
+    # Learning over laps: a "bad event" (damage grew, |trackPos| > learn_edge_pos
+    # or |angle| > learn_slip_angle) at distFromStart p and speed v sets a speed
+    # cap v - learn_down on the bins of [p - learn_back, p]; the target speed
+    # then respects the caps ahead with the braking model. learn_down <= 0 -> off.
+    'learn_down': 17.08222693070614,          # km/h, cap = speed at the event - learn_down.
+    'learn_up': 13.256825056448495,            # km/h, caps without an event during a lap rise by this at the line.
+    'learn_back': 41.46888542881467,         # m, distance before the event that gets the cap too.
+    'learn_bin': 10.593143782376615,          # m, length of one distFromStart bin.
+    'learn_edge_pos': 1.106377565036159,      # |trackPos| above this is a bad event.
+    'learn_slip_angle': 0.8644889648368502,   # rad (~50 deg), |angle| above this is a bad event.
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
 TRACK_SENSOR_ANGLES= [-45, -19, -12, -7, -4, -2.5, -1.7, -1, -.5, 0,
                       .5, 1, 1.7, 2.5, 4, 7, 12, 19, 45]
+
+# == Corner radius estimator (spec 0020, used only when corner_k > 0) ==
+CORNER_R_MAX= 1000.0       # m, edge triples straighter than this count as straight (upper clamp of R).
+CORNER_R_MIN= 5.0          # m, lower clamp of the estimated centre-line radius.
+CORNER_MIN_CHORD= 1.0      # m, edge-point triples shorter than this are skipped (rounding noise).
+CORNER_AGREE= 0.25         # two overlapping triples must agree within this relative difference.
+SENSOR_NO_HIT= 199.0       # m, a ray this long did not reach an edge (sensor range 200 m).
+TRACK_WIDTH_DEFAULT= 12.0  # m, track width assumed until it is measured on a straight.
+TRACK_WIDTH_MIN= 4.0       # m, width measurements outside MIN..MAX are ignored.
+TRACK_WIDTH_MAX= 30.0      # m
+CORNER_WIDTH_R= 300.0      # m, edges straighter than this radius allow a width measurement.
+TRACK_WIDTH_RATE= 0.1      # weight of a new width measurement in the running average.
+
+# == Learning over laps (spec 0020, used only when learn_down > 0) ==
+LEARN_LOOKAHEAD= 300.0     # m, caps farther ahead than this are ignored (> braking distance from 300 km/h).
+LEARN_REFRACTORY_STEPS= 25 # int, steps (~0.5 s) after a recorded event before the next one counts.
+LEARN_WRAP_MIN_DIST= 50.0  # m, distFromStart must have been above this for a drop to count as a new lap.
 
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
@@ -639,7 +692,8 @@ class TelemetryLogger():
     columns= ['step', 'curLapTime', 'lastLapTime', 'distFromStart',
               'distRaced', 'speedX', 'speedY', 'trackPos', 'angle',
               'track_ahead', 'track_min', 'rpm', 'gear', 'damage',
-              'steer', 'accel', 'brake', 'gear_cmd']
+              'steer', 'accel', 'brake', 'gear_cmd',
+              'z', 'speedZ']  # spec 0019: appended at the end, old readers unaffected.
 
     def __init__(self, path):
         self.path= path
@@ -684,7 +738,8 @@ class TelemetryLogger():
                          tpos, S.get('angle', ''), track_ahead, track_min,
                          S.get('rpm', ''), S.get('gear', ''), damage,
                          R.get('steer', ''), R.get('accel', ''),
-                         R.get('brake', ''), R.get('gear', '')])
+                         R.get('brake', ''), R.get('gear', ''),
+                         S.get('z', ''), S.get('speedZ', '')])
         if self.steps % LOG_FLUSH_EVERY == 0:
             self.f.flush()
         # -- Summary bookkeeping --
@@ -753,6 +808,200 @@ class TelemetryLogger():
         finally:
             print(self.summary())
 
+def braking_speed(v_c, d, decel, decel_low, v_ref):
+    '''Highest speed (m/s) from which the car can slow down to v_c (m/s) within
+    d (m), spec 0019. All speeds in m/s, decelerations in m/s^2.
+    Model: a(v) = a0 + k*v^2 for v < v_ref, a(v) = decel for v >= v_ref,
+    with a0 = decel_low and k = (decel - a0) / v_ref^2 (continuous at v_ref).
+    Braking distance from v down to v_c is integral(v dv / a(v)); inverted:
+      below v_ref: v^2 = ((a0 + k*v_c^2) * exp(2*k*d) - a0) / k   for d <= d1,
+      d1 = ln(decel / (a0 + k*v_c^2)) / (2*k) = distance from v_ref down to v_c;
+      beyond d1:   v^2 = v_ref^2 + 2*decel*(d - d1)  (constant decel part).
+    decel_low >= decel (or v_c >= v_ref) gives the old constant-decel formula
+    v^2 = v_c^2 + 2*decel*d exactly. Returns v^2 (m^2/s^2).'''
+    if decel_low >= decel or v_c >= v_ref or v_ref <= 0:
+        return v_c*v_c + 2*decel*d
+    a0= max(decel_low, 0.1)
+    k= (decel - a0) / (v_ref*v_ref)
+    a_c= a0 + k*v_c*v_c
+    d1= math.log(decel / a_c) / (2*k)
+    if d <= d1:
+        return (a_c*math.exp(2*k*d) - a0) / k
+    return v_ref*v_ref + 2*decel*(d - d1)
+
+def outward_speed(speed_x, speed_y, angle, tpos):
+    '''Lateral speed (same units as speed_x) away from the track centre line,
+    > 0 = the car is moving toward the nearer edge (spec 0019).
+    Conventions (scr_server.cpp / simuv2): trackPos > 0 = left of the centre;
+    speedX/speedY are in the car frame, speedY > 0 = to the left;
+    angle = track direction - car yaw, so angle > 0 = the car points to the
+    right of the track axis. Track-frame lateral speed (> 0 = to the left,
+    i.e. trackPos growing) = -speedX*sin(angle) + speedY*cos(angle).'''
+    v_left= -speed_x*math.sin(angle) + speed_y*math.cos(angle)
+    return v_left if tpos >= 0 else -v_left
+
+def corner_radius(track, angle, width=TRACK_WIDTH_DEFAULT):
+    '''Centre-line radius of the tightest corner seen by the range finders
+    (spec 0020). Returns (R, w): R in m (CORNER_R_MIN..CORNER_R_MAX) or None
+    when no curved edge is visible (straight, or the corner is not in view yet:
+    the caller then keeps v_corner); w = track width measured this step (m) or
+    None (measured only on straight edges, see 5.). `width` = current estimate.
+    1. Ray i ends at an edge point; in the track frame (x along the track axis,
+       y to the left, car at the origin) its direction is
+       phi_i = -(angle + sensor_angle_i)  (sensors.cpp: relative angle = angle + sensor
+       angle, sensor angle < 0 = left), point = L_i*(cos phi_i, sin phi_i).
+       Rays >= SENSOR_NO_HIT reached no edge and are skipped.
+    2. Rays left of the longest ray hit the left edge, rays right of it hit the
+       right edge (the longest ray itself is ambiguous and skipped). Each group is
+       ordered from the outermost ray (nearest point) inward, i.e. forward along
+       its edge.
+    3. Every three consecutive points of a group give the signed Menger curvature
+       kappa = 2*cross(b - a, c - b) / (|ab|*|bc|*|ac|)  (> 0 = edge bends left),
+       exact for points on one circular arc of the edge; |kappa| < 1/CORNER_R_MAX
+       counts as straight.
+    4. Edge radius -> centre line: the left edge is the inner one in a left bend
+       (kappa > 0), the right edge in a right bend, so
+       R = 1/|kappa| + side*sign(kappa)*width/2, side = +1 left edge, -1 right edge.
+       R of a triple counts only if the next triple of the group agrees within
+       CORNER_AGREE (the pair gives the larger R). Result = min R over the pairs.
+    5. Width: if the outermost rays (-45 / +45 deg) are in different groups and the
+       nearest triple of both groups is straight (|kappa| < 1/CORNER_WIDTH_R),
+       w = y(left point) - y(right point).'''
+    n= len(track)
+    if n != len(TRACK_SENSOR_ANGLES):
+        return None, None
+    pts= []
+    for i in range(n):
+        L= track[i]
+        if 0.0 < L < SENSOR_NO_HIT:
+            phi= -(angle + math.radians(TRACK_SENSOR_ANGLES[i]))
+            pts.append((L*math.cos(phi), L*math.sin(phi)))
+        else:
+            pts.append(None)
+    i_long= max(range(n), key=lambda i: (track[i], -abs(TRACK_SENSOR_ANGLES[i])))
+    r_best= None
+    near_straight= 0            # groups whose nearest triple is straight
+    for side, idx in ((1.0, range(0, i_long)), (-1.0, range(n-1, i_long, -1))):
+        g= [pts[i] for i in idx if pts[i] is not None]
+        rs= []                  # centre-line radius per triple, None = straight / unusable
+        for j in range(len(g) - 2):
+            (ax, ay), (bx, by), (cx, cy)= g[j], g[j+1], g[j+2]
+            ab= math.hypot(bx - ax, by - ay)
+            bc= math.hypot(cx - bx, cy - by)
+            ac= math.hypot(cx - ax, cy - ay)
+            if ac < CORNER_MIN_CHORD or ab <= 0.0 or bc <= 0.0:
+                rs.append(None)
+                continue
+            kappa= 2.0*((bx - ax)*(cy - by) - (by - ay)*(cx - bx)) / (ab*bc*ac)
+            if j == 0 and abs(kappa)*CORNER_WIDTH_R < 1.0:
+                near_straight+= 1
+            if abs(kappa)*CORNER_R_MAX <= 1.0:
+                rs.append(None)
+                continue
+            rs.append(1.0/abs(kappa) + side*math.copysign(0.5*width, kappa))
+        # A radius counts only if the next (overlapping) triple agrees within
+        # CORNER_AGREE: rejects triples straddling a straight/arc joint or two
+        # edges, and single noisy rays. The pair gives the larger of the two.
+        for j in range(len(rs) - 1):
+            r1, r2= rs[j], rs[j+1]
+            if r1 is None or r2 is None or r1 <= 0.0 or r2 <= 0.0:
+                continue
+            lo, hi= min(r1, r2), max(r1, r2)
+            if hi - lo <= CORNER_AGREE*lo and (r_best is None or hi < r_best):
+                r_best= hi
+    w= None
+    if (near_straight == 2 and 0 < i_long < n-1
+            and pts[0] is not None and pts[-1] is not None):
+        w= pts[0][1] - pts[-1][1]
+        if not TRACK_WIDTH_MIN <= w <= TRACK_WIDTH_MAX:
+            w= None
+    if r_best is not None:
+        r_best= clip(r_best, CORNER_R_MIN, CORNER_R_MAX)
+    return r_best, w
+
+def learn_observe(st, P, S, reversing):
+    '''Learning over laps (spec 0020): bookkeeping of one step. Detects a new
+    lap (distFromStart drops by more than half) -> learns the track length,
+    raises by learn_up the caps that had no event during the lap; records a bad
+    event (onset of: damage grew, |trackPos| > learn_edge_pos, |angle| >
+    learn_slip_angle; not while reversing, at most one per
+    LEARN_REFRACTORY_STEPS) as cap = max(v_min, speedX - learn_down) on the bins
+    of [p - learn_back, p]. State lives in st['learn'].'''
+    L= st.get('learn')
+    if L is None:
+        L= st['learn']= {'caps': {}, 'lowered': set(), 'track_len': 0.0, 'dfs_max': 0.0,
+                         'dfs_prev': None, 'dmg_prev': None, 'bad_prev': False,
+                         'since': LEARN_REFRACTORY_STEPS}
+    caps= L['caps']
+    dfs= S.get('distFromStart', 0.0)
+    binw= max(1.0, P['learn_bin'])
+    prev= L['dfs_prev']
+    if prev is not None and prev > LEARN_WRAP_MIN_DIST and prev - dfs > 0.5*prev:
+        # Crossed the start line: the max distFromStart seen is the track length.
+        L['track_len']= max(L['track_len'], L['dfs_max'])
+        L['dfs_max']= 0.0
+        if P['learn_up'] > 0:
+            for b in list(caps):
+                if b not in L['lowered']:
+                    caps[b]+= P['learn_up']
+                    if caps[b] >= P['v_max']:
+                        del caps[b]
+        L['lowered'].clear()
+    L['dfs_max']= max(L['dfs_max'], dfs)
+    L['dfs_prev']= dfs
+    dmg= S.get('damage', 0.0)
+    dmg_up= L['dmg_prev'] is not None and dmg > L['dmg_prev']
+    L['dmg_prev']= dmg
+    bad= (dmg_up or abs(S['trackPos']) > P['learn_edge_pos']
+          or abs(S['angle']) > P['learn_slip_angle'])
+    L['since']+= 1
+    if bad and not L['bad_prev'] and not reversing and L['since'] >= LEARN_REFRACTORY_STEPS:
+        L['since']= 0
+        cap= max(P['v_min'], S['speedX'] - P['learn_down'])
+        tl= L['track_len']
+        for b in range(int(math.floor((dfs - max(0.0, P['learn_back'])) / binw)),
+                       int(math.floor(dfs / binw)) + 1):
+            if b < 0:
+                if tl <= 0:
+                    continue        # lap 1 before the line: nothing behind the start yet
+                b= int((b*binw + tl) // binw)
+            if cap < caps.get(b, float('inf')):
+                caps[b]= cap
+            L['lowered'].add(b)
+    L['bad_prev']= bad
+
+def learn_speed(st, P, dfs):
+    '''Highest speed (km/h) that still respects every learned cap within
+    LEARN_LOOKAHEAD ahead (spec 0020): min over capped bins b of
+    sqrt(braking_speed(cap_b, distance to the start of b)); None if no cap
+    applies. Bins behind the car wrap over the line once the track length is known.'''
+    L= st.get('learn')
+    if not L or not L['caps']:
+        return None
+    binw= max(1.0, P['learn_bin'])
+    tl= L['track_len']
+    v_ref= P['decel_ref_speed'] / 3.6
+    best= None
+    for b, cap in L['caps'].items():
+        d= b*binw - dfs
+        if d < 0:
+            if d > -binw:
+                d= 0.0              # the car is inside this bin
+            elif tl > 0:
+                d+= tl
+                if d < 0:
+                    continue
+            else:
+                continue
+        if d > LEARN_LOOKAHEAD:
+            continue
+        v2= braking_speed(cap / 3.6, d, P['decel'], P['decel_low'], v_ref)
+        if best is None or v2 < best:
+            best= v2
+    if best is None:
+        return None
+    return math.sqrt(max(0.0, best)) * 3.6
+
 def drive_example(c, params=None):
     '''Rule-based driver (spec 0008): target speed from the range finders
     (braking-distance physics), proportional throttle/brake with ABS and
@@ -767,6 +1016,9 @@ def drive_example(c, params=None):
     tpos= S['trackPos']         # > 0 -> left of the centre line
     track= S['track']           # 19 range finders, m (-1 when off track)
     wsv= S['wheelSpinVel']      # rad/s: FR, FL, RR, RL
+    learning= P['learn_down'] > 0
+    if learning:                # spec 0020: lap / bad-event bookkeeping
+        learn_observe(st, P, S, st['reverse'] > 0)
 
     # -- Stuck detection -> drive in reverse for a while --
     if st['reverse'] <= 0:
@@ -783,6 +1035,7 @@ def drive_example(c, params=None):
         R['steer']= clip(-P['reverse_steer_gain'] * angle, -1, 1)
         R['accel']= clip(P['reverse_accel'], 0, 1)
         R['brake']= 0
+        st['brake_prev']= 0.0
         return
 
     # -- Target speed from the free distance ahead --
@@ -795,13 +1048,36 @@ def drive_example(c, params=None):
                     key=lambda i: (track[i], -abs(TRACK_SENSOR_ANGLES[i])))
         ray_deg= TRACK_SENSOR_ANGLES[i_long]
     v_c= P['v_corner'] / 3.6                       # m/s
-    v2= v_c*v_c + 2*P['decel']*max(0.0, d_ahead - P['dist_margin'])
+    if P['corner_k'] > 0:
+        # Spec 0020: corner speed from the estimated radius instead of v_corner
+        # (no curved edge in view -> keep v_corner).
+        width= st.get('track_width', TRACK_WIDTH_DEFAULT)
+        r, w= corner_radius(track, angle, width)
+        if w is not None:
+            st['track_width']= width + TRACK_WIDTH_RATE*(w - width)
+        if r is not None:
+            v_c= clip(3.6*math.sqrt(P['corner_k']*r) + P['corner_offset'],
+                      P['v_min'], P['v_max']) / 3.6
+    v2= braking_speed(v_c, max(0.0, d_ahead - P['dist_margin']), P['decel'],
+                      P['decel_low'], P['decel_ref_speed'] / 3.6)
     v_target= math.sqrt(max(0.0, v2)) * 3.6        # km/h
     v_target-= P['curv_speed_gain'] * abs(ray_deg)
+    if learning:
+        # Spec 0020: respect the speed caps learned on earlier laps.
+        v_learn= learn_speed(st, P, S.get('distFromStart', 0.0))
+        if v_learn is not None:
+            v_target= min(v_target, v_learn)
     v_target= clip(v_target, P['v_min'], P['v_max'])
     offtrack= abs(tpos) > 1.0
     if offtrack:
         v_target= min(v_target, P['offtrack_speed'])
+    # Wall guard (spec 0019): near the edge and still moving outward -> slow
+    # down below the current speed and steer back toward the centre.
+    edge_s= 0.0
+    if (not offtrack and P['edge_pos'] < 1.0 and abs(tpos) > P['edge_pos']
+            and outward_speed(speed, S.get('speedY', 0.0), angle, tpos) > 0):
+        edge_s= (abs(tpos) - P['edge_pos']) / (1.0 - P['edge_pos'])
+        v_target= min(v_target, speed - P['edge_speed_drop']*edge_s)
 
     # -- Steering --
     pos_gain= P['offtrack_pos_gain'] if offtrack else P['steer_pos_gain']
@@ -809,6 +1085,9 @@ def drive_example(c, params=None):
     if not offtrack:
         # Negative sensor angle = left, positive steer = left.
         steer-= P['steer_ray_gain'] * math.radians(ray_deg)
+    if edge_s > 0:
+        # Toward the centre: trackPos > 0 (left) -> steer right (< 0).
+        steer-= math.copysign(P['edge_steer_gain']*edge_s, tpos)
     R['steer']= clip(steer, -1, 1)
 
     # -- Throttle / brake --
@@ -832,6 +1111,11 @@ def drive_example(c, params=None):
         slip= ((wsv[2] + wsv[3]) / 2 * rr - v_ms) / v_ms
         if slip > P['tcs_slip']:
             accel*= clip(1 - P['tcs_gain']*(slip - P['tcs_slip']), 0, 1)
+    # High-speed brake smoothing (spec 0019): cap and rate-limit the rise.
+    if brake > 0 and speed > P['brake_smooth_speed']:
+        brake= min(brake, P['brake_max_hs'],
+                   st.get('brake_prev', 0.0) + P['brake_rate_max'])
+    st['brake_prev']= brake
     R['accel']= accel
     R['brake']= brake
 
