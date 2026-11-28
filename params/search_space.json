@@ -1,5 +1,5 @@
 {
-    "_comment": "CMA-ES search space for train_cma.py (spec 0010, bounds widened in 0011, damage avoidance params added in 0019): {param: [low, high]}. Keys starting with _ are ignored. Params not listed are fixed from --base.",
+    "_comment": "CMA-ES search space for train_cma.py (spec 0010, bounds widened in 0011, damage avoidance params added in 0019, per-corner speed and learning over laps in 0020): {param: [low, high]}. Keys starting with _ are ignored. Params not listed are fixed from --base.",
     "v_corner": [40.0, 160.0],
     "decel": [6.0, 30.0],
     "dist_margin": [0.0, 40.0],
@@ -25,5 +25,13 @@
     "edge_steer_gain": [0.0, 1.0],
     "brake_smooth_speed": [120.0, 300.0],
     "brake_rate_max": [0.02, 1.5],
-    "brake_max_hs": [0.4, 1.2]
+    "brake_max_hs": [0.4, 1.2],
+    "corner_k": [-5.0, 40.0],
+    "corner_offset": [-30.0, 30.0],
+    "learn_down": [-10.0, 40.0],
+    "learn_up": [0.0, 20.0],
+    "learn_back": [0.0, 200.0],
+    "learn_bin": [5.0, 30.0],
+    "learn_edge_pos": [0.7, 1.3],
+    "learn_slip_angle": [0.15, 1.0]
 }
