@@ -163,6 +163,21 @@ DEFAULT_PARAMS= {
     'learn_bin': 10.593143782376615,          # m, length of one distFromStart bin.
     'learn_edge_pos': 1.106377565036159,      # |trackPos| above this is a bad event.
     'learn_slip_angle': 0.8644889648368502,   # rad (~50 deg), |angle| above this is a bad event.
+    # -- Lateral grip (spec 0023). Body slip angle beta = atan2(speedY, speedX)
+    #    (deg, car frame, > 0 = sliding to the left), used only above
+    #    SLIP_MIN_SPEED. With speedX > 0, |beta| < 90, so any threshold >= 90
+    #    can never fire (off). All three mechanisms default to off. --
+    'learn_beta': 90.0,         # deg, |beta| above this is a bad event for the learning (>= 90 -> off).
+    # Slip control: |beta| > slip_beta -> accel *= clip(1 - slip_accel_gain*(|beta| - slip_beta), 0, 1),
+    # brake *= clip(1 - slip_brake_gain*(|beta| - slip_beta), 0, 1). slip_beta >= 90 -> off.
+    'slip_beta': 90.0,          # deg, slip angle above which throttle/brake are reduced.
+    'slip_accel_gain': 0.1,     # throttle cut per deg over slip_beta.
+    'slip_brake_gain': 0.0,     # brake cut per deg over slip_beta (<= 0 -> brake untouched).
+    # Steer lock -> slow down: on track, |raw steer| (before the -1..1 clip) >
+    # steer_sat -> target speed <= max(SLIP_MIN_SPEED, speedX - steer_sat_drop*(|raw| - steer_sat)).
+    # steer_sat_drop <= 0 -> off.
+    'steer_sat': 1.0,           # |raw steer| above which the car cannot follow the line.
+    'steer_sat_drop': 0.0,      # km/h below the current speed per unit of raw steer over steer_sat.
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -185,6 +200,10 @@ TRACK_WIDTH_RATE= 0.1      # weight of a new width measurement in the running av
 LEARN_LOOKAHEAD= 300.0     # m, caps farther ahead than this are ignored (> braking distance from 300 km/h).
 LEARN_REFRACTORY_STEPS= 25 # int, steps (~0.5 s) after a recorded event before the next one counts.
 LEARN_WRAP_MIN_DIST= 50.0  # m, distFromStart must have been above this for a drop to count as a new lap.
+
+# == Lateral grip (spec 0023) ==
+SLIP_MIN_SPEED= 30.0       # km/h, below this speedX the slip angle is not used (no slip control,
+                           # no beta events) and the steer-lock slowdown does not act; also its floor.
 
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
@@ -840,6 +859,15 @@ def outward_speed(speed_x, speed_y, angle, tpos):
     v_left= -speed_x*math.sin(angle) + speed_y*math.cos(angle)
     return v_left if tpos >= 0 else -v_left
 
+def slip_angle_deg(speed_x, speed_y):
+    '''Body slip angle beta (deg) = atan2(speedY, speedX) in the car frame,
+    > 0 = the car slides to the left of where its nose points (spec 0023).
+    None below SLIP_MIN_SPEED (and in reverse): at low speed the ratio is noise.
+    With speedX > 0 the result is strictly inside -90..90.'''
+    if speed_x <= SLIP_MIN_SPEED:
+        return None
+    return math.degrees(math.atan2(speed_y, speed_x))
+
 def corner_radius(track, angle, width=TRACK_WIDTH_DEFAULT):
     '''Centre-line radius of the tightest corner seen by the range finders
     (spec 0020). Returns (R, w): R in m (CORNER_R_MIN..CORNER_R_MAX) or None
@@ -924,7 +952,8 @@ def learn_observe(st, P, S, reversing):
     lap (distFromStart drops by more than half) -> learns the track length,
     raises by learn_up the caps that had no event during the lap; records a bad
     event (onset of: damage grew, |trackPos| > learn_edge_pos, |angle| >
-    learn_slip_angle; not while reversing, at most one per
+    learn_slip_angle, |slip angle beta| > learn_beta (spec 0023, only above
+    SLIP_MIN_SPEED); not while reversing, at most one per
     LEARN_REFRACTORY_STEPS) as cap = max(v_min, speedX - learn_down) on the bins
     of [p - learn_back, p]. State lives in st['learn'].'''
     L= st.get('learn')
@@ -954,6 +983,10 @@ def learn_observe(st, P, S, reversing):
     L['dmg_prev']= dmg
     bad= (dmg_up or abs(S['trackPos']) > P['learn_edge_pos']
           or abs(S['angle']) > P['learn_slip_angle'])
+    if not bad and P['learn_beta'] < 90.0:
+        # Spec 0023: losing lateral grip (body slip angle) is a bad event too.
+        beta= slip_angle_deg(S['speedX'], S.get('speedY', 0.0))
+        bad= beta is not None and abs(beta) > P['learn_beta']
     L['since']+= 1
     if bad and not L['bad_prev'] and not reversing and L['since'] >= LEARN_REFRACTORY_STEPS:
         L['since']= 0
@@ -1089,6 +1122,12 @@ def drive_example(c, params=None):
         # Toward the centre: trackPos > 0 (left) -> steer right (< 0).
         steer-= math.copysign(P['edge_steer_gain']*edge_s, tpos)
     R['steer']= clip(steer, -1, 1)
+    # Steer lock (spec 0023): the wanted steer is beyond what the car can do
+    # (front tyres saturated / understeer) -> slow down below the current speed.
+    if (P['steer_sat_drop'] > 0 and not offtrack and speed > SLIP_MIN_SPEED
+            and abs(steer) > P['steer_sat']):
+        v_target= min(v_target, max(SLIP_MIN_SPEED,
+                                    speed - P['steer_sat_drop']*(abs(steer) - P['steer_sat'])))
 
     # -- Throttle / brake --
     err= v_target - speed
@@ -1111,6 +1150,15 @@ def drive_example(c, params=None):
         slip= ((wsv[2] + wsv[3]) / 2 * rr - v_ms) / v_ms
         if slip > P['tcs_slip']:
             accel*= clip(1 - P['tcs_gain']*(slip - P['tcs_slip']), 0, 1)
+    # Slip control (spec 0023): the car slides sideways (body slip angle beta
+    # over slip_beta) -> less throttle and less brake to give the tyres back
+    # lateral grip. slip_beta >= 90 never fires.
+    if P['slip_beta'] < 90.0 and (accel > 0 or brake > 0):
+        beta= slip_angle_deg(speed, S.get('speedY', 0.0))
+        if beta is not None and abs(beta) > P['slip_beta']:
+            over= abs(beta) - P['slip_beta']
+            accel*= clip(1 - P['slip_accel_gain']*over, 0, 1)
+            brake*= clip(1 - P['slip_brake_gain']*over, 0, 1)
     # High-speed brake smoothing (spec 0019): cap and rate-limit the rise.
     if brake > 0 and speed > P['brake_smooth_speed']:
         brake= min(brake, P['brake_max_hs'],
