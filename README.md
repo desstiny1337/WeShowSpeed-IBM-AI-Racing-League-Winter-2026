@@ -10,6 +10,64 @@
 >
 > **Livery for the mass start:** [livery/](livery/README.md) (`car1-ow1.rgb`).
 
+# Our driver (WeShowSpeed)
+
+A rule-based driver whose ~60 numeric parameters are tuned by evolution (CMA-ES) on an HPC cluster.
+It reads only the standard SCR sensors (19 track range finders, `angle`, `trackPos`, speeds, rpm,
+wheel spin, damage) and uses only the Python standard library. All parameters live in `DEFAULT_PARAMS`
+at the top of [`snakeoil3_gym.py`](snakeoil3_gym.py); `--params file.json` overrides any subset.
+
+## How it drives
+
+| Part | What it does | Spec |
+|------|--------------|------|
+| Speed target | Free distance ahead from the range finders; target speed from a braking model `v² = v_c² + 2·a·d` with a safety margin | [0008](specs/0008-brake-and-params.md) |
+| Speed per corner | The radius of the corner ahead is estimated from the track edge points seen by the range finders (curvature through neighbouring points); the corner speed is `v_c = √(k·R) + offset` instead of one fixed value | [0020](specs/0020-per-corner-speed.md) |
+| Learning over laps | During the race the driver remembers where something went wrong (damage, near the edge, large yaw) and sets a speed cap on that stretch for the next laps; clean laps raise the caps again. On Corkscrew laps 2–3 are ~4 s faster than lap 1 | [0020](specs/0020-per-corner-speed.md) |
+| Wall guard | Near the track edge and still moving outward: brake and steer back toward the centre | [0019](specs/0019-damage-avoidance.md) |
+| Steering | Track angle + position + direction of the longest range finder | [0008](specs/0008-brake-and-params.md) |
+| Brakes / throttle | Proportional control with ABS and traction control from wheel spin | [0008](specs/0008-brake-and-params.md) |
+| Gears | By rpm, with protection against 1↔2 hunting under wheel spin | [0017](specs/0017-gearbox-wheelspin-hunting.md) |
+| Recovery | Off-track return and reverse when stuck | [0008](specs/0008-brake-and-params.md) |
+| Experimental (off by default) | Slip-angle control, steer-lock slowdown, racing line outside–apex–outside | [0023](specs/0023-lateral-grip-control.md), [0024](specs/0024-racing-line-clean-fitness.md) |
+
+## How the parameters were tuned
+
+- [`fitness.py`](fitness.py) runs TORCS headless (`torcs -r race.xml`) on a set of tracks and turns the
+  telemetry into one score: lap time + penalties for damage, time off track and (optionally) sliding.
+  A simulator crash or an unfinished lap is detected and graded by progress.
+- [`train_cma.py`](train_cma.py) runs CMA-ES: 20 candidates per generation, 10 simulators in parallel on
+  one node (UDP ports 3001–3010), checkpoints and resume.
+- Runs on the TUKE PERUN HPC cluster with SLURM and an Apptainer image ([`hpc/`](hpc/README.md)).
+- Training on 14–15 road tracks, 3 laps (the qualification format); 5 more tracks kept out of training
+  to check that the driver generalises to tracks it has never seen.
+
+| Version | What changed | Result (car1-ow1, no opponents) |
+|---------|--------------|----------------------------------|
+| hand-tuned (0008) | braking by range finders | Corkscrew 106.7 s |
+| run3 (0015) | first CMA-ES run, 8 tracks | Corkscrew 76.4 s |
+| run4 (0018) | 14 tracks, damage penalty | same speed, damage on alpine-2 243 → 41 |
+| **run7b (0022, submitted)** | per-corner speed + learning over laps, 3-lap training | 15 tracks: −2.7 % time, −66 % damage vs run4; unseen tracks −4.2 % |
+
+Local check (Windows, Practice, Corkscrew, 3 laps): **75.83 / 72.03 / 71.87 s, no damage, no off-track.**
+For reference, the TORCS built-in robot *inferno* on the same car does one Corkscrew lap from a standing
+start in 74.43 s.
+
+## Known limitations
+
+- **e-track-1 crashes the simulator.** Not a driver error: infinite recursion in the `scr_server`
+  range finder code (`sensors.cpp`) at one car position (~785 m). Built-in robots pass it. We may not
+  change the simulator, so this is documented in specs [0016](specs/0016-sim-crash-detection.md) and
+  [0018](specs/0018-run4-default-params.md).
+- The corner radius estimate assumes noise-free range finders (the TORCS default). With `-noisy`
+  sensors use `--params params/run4_best.json`.
+- Racing with opponents has not been tuned yet.
+
+Every change has a spec with the motivation, how it was checked and the measured result:
+[specs/CHANGELOG.md](specs/CHANGELOG.md).
+
+# Original gym_torcs README
+
 Gym-TORCS is the reinforcement learning (RL) environment in TORCS domain with OpenAI-gym-like interface.
 TORCS is the open-rource realistic car racing simulator recently used as RL benchmark task in several AI studies.
 
@@ -133,8 +191,10 @@ Versions are pinned in [requirements.txt](requirements.txt).
 ## Written by our team (WeShowSpeed)
 
 - Driving logic in `snakeoil3_gym.py`: `drive_example()` (steering, braking by range finders,
-  ABS/TCS, gear shifting by rpm, recovery), `DEFAULT_PARAMS` / `--params`, telemetry logger `--log`.
-- `fitness.py` — multi-track evaluation of a parameter set; `train_cma.py` — CMA-ES optimizer.
+  ABS/TCS, gear shifting by rpm, recovery, corner radius estimate, learning over laps, wall guard,
+  slip control, racing line), `DEFAULT_PARAMS` / `--params`, telemetry logger `--log`.
+- `fitness.py` — multi-track evaluation of a parameter set; `train_cma.py` — CMA-ES optimizer;
+  tuned parameter sets in `params/`.
 - `hpc/` — container definition, SLURM scripts and setup for the HPC cluster.
 - Race configs `practice.xml`, `quickrace.xml`; process docs `CONTRIBUTING.md` and `specs/`.
 

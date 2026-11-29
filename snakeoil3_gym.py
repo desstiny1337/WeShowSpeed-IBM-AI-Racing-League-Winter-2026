@@ -163,6 +163,37 @@ DEFAULT_PARAMS= {
     'learn_bin': 10.593143782376615,          # m, length of one distFromStart bin.
     'learn_edge_pos': 1.106377565036159,      # |trackPos| above this is a bad event.
     'learn_slip_angle': 0.8644889648368502,   # rad (~50 deg), |angle| above this is a bad event.
+    # -- Lateral grip (spec 0023). Body slip angle beta = atan2(speedY, speedX)
+    #    (deg, car frame, > 0 = sliding to the left), used only above
+    #    SLIP_MIN_SPEED. With speedX > 0, |beta| < 90, so any threshold >= 90
+    #    can never fire (off). All three mechanisms default to off. --
+    'learn_beta': 90.0,         # deg, |beta| above this is a bad event for the learning (>= 90 -> off).
+    # Slip control: |beta| > slip_beta -> accel *= clip(1 - slip_accel_gain*(|beta| - slip_beta), 0, 1),
+    # brake *= clip(1 - slip_brake_gain*(|beta| - slip_beta), 0, 1). slip_beta >= 90 -> off.
+    'slip_beta': 90.0,          # deg, slip angle above which throttle/brake are reduced.
+    'slip_accel_gain': 0.1,     # throttle cut per deg over slip_beta.
+    'slip_brake_gain': 0.0,     # brake cut per deg over slip_beta (<= 0 -> brake untouched).
+    # Steer lock -> slow down: on track, |raw steer| (before the -1..1 clip) >
+    # steer_sat -> target speed <= max(SLIP_MIN_SPEED, speedX - steer_sat_drop*(|raw| - steer_sat)).
+    # steer_sat_drop <= 0 -> off.
+    'steer_sat': 1.0,           # |raw steer| above which the car cannot follow the line.
+    'steer_sat_drop': 0.0,      # km/h below the current speed per unit of raw steer over steer_sat.
+    # -- Racing line (spec 0024): outside - apex - outside. The centring term
+    #    becomes steer -= steer_pos_gain*(trackPos - line_pos), line_pos (trackPos
+    #    units, > 0 = left) follows a target from corner_ahead(): approach (corner
+    #    start within line_lead m) -> -turn*line_out, in the arc -> +turn*line_in,
+    #    after the arc for line_exit_len m -> -turn*line_exit, else 0. turn = +1
+    #    for a left corner. |target| <= min(line_max, edge_pos - LINE_EDGE_MARGIN),
+    #    line_pos moves by at most line_rate per step. line_out = line_in =
+    #    line_exit = 0 -> line_pos = 0 (off, the driver is unchanged). --
+    'line_out': 0.0,            # target |trackPos| on the outside before the corner.
+    'line_in': 0.0,             # target |trackPos| on the inside (apex) in the arc.
+    'line_exit': 0.0,           # target |trackPos| on the outside after the arc.
+    'line_lead': 60.0,          # m, approach phase starts this far before the corner start.
+    'line_exit_len': 50.0,      # m driven after the arc that keep the exit target.
+    'line_rate': 0.02,          # max change of line_pos per step (0.02 -> 1.0 per second).
+    'line_max': 0.8,            # upper clamp of |target|.
+    'line_r_max': 200.0,        # m, only corners tighter than this get a line.
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -185,6 +216,15 @@ TRACK_WIDTH_RATE= 0.1      # weight of a new width measurement in the running av
 LEARN_LOOKAHEAD= 300.0     # m, caps farther ahead than this are ignored (> braking distance from 300 km/h).
 LEARN_REFRACTORY_STEPS= 25 # int, steps (~0.5 s) after a recorded event before the next one counts.
 LEARN_WRAP_MIN_DIST= 50.0  # m, distFromStart must have been above this for a drop to count as a new lap.
+
+# == Lateral grip (spec 0023) ==
+SLIP_MIN_SPEED= 30.0       # km/h, below this speedX the slip angle is not used (no slip control,
+                           # no beta events) and the steer-lock slowdown does not act; also its floor.
+
+# == Racing line (spec 0024, used only when line_out/line_in/line_exit != 0) ==
+LINE_TURN_DEG= 10.0        # deg, with < 3 inner-edge points: longest ray this far off the track axis = in the corner.
+LINE_EDGE_MARGIN= 0.1      # |target| stays this far inside edge_pos, so the wall guard does not fight the line.
+LINE_STEP_S= 0.02          # s per step, to integrate the distance driven on the exit.
 
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
@@ -840,6 +880,15 @@ def outward_speed(speed_x, speed_y, angle, tpos):
     v_left= -speed_x*math.sin(angle) + speed_y*math.cos(angle)
     return v_left if tpos >= 0 else -v_left
 
+def slip_angle_deg(speed_x, speed_y):
+    '''Body slip angle beta (deg) = atan2(speedY, speedX) in the car frame,
+    > 0 = the car slides to the left of where its nose points (spec 0023).
+    None below SLIP_MIN_SPEED (and in reverse): at low speed the ratio is noise.
+    With speedX > 0 the result is strictly inside -90..90.'''
+    if speed_x <= SLIP_MIN_SPEED:
+        return None
+    return math.degrees(math.atan2(speed_y, speed_x))
+
 def corner_radius(track, angle, width=TRACK_WIDTH_DEFAULT):
     '''Centre-line radius of the tightest corner seen by the range finders
     (spec 0020). Returns (R, w): R in m (CORNER_R_MIN..CORNER_R_MAX) or None
@@ -919,12 +968,105 @@ def corner_radius(track, angle, width=TRACK_WIDTH_DEFAULT):
         r_best= clip(r_best, CORNER_R_MIN, CORNER_R_MAX)
     return r_best, w
 
+def corner_ahead(track, angle, tpos, r, width, r_max):
+    '''Direction of the next corner and distance to it from the range finders
+    (spec 0024). `r` = corner_radius() result (m or None), `width` = track
+    width estimate (m). Returns (turn, d): turn = +1 left / -1 right / 0 none;
+    d = 0.0 in the arc, metres to the corner start on the approach, None if no
+    corner is in view. Same edge points as corner_radius() (track frame, x along
+    the track axis, y to the left):
+    1. turn = sign of the track-frame direction of the longest ray
+       phi = -(angle + sensor_angle): the free road bends that way.
+    2. Inner edge = the rays on the `turn` side of the longest ray, ordered from
+       the outermost ray (nearest point) forward.
+    3. In the arc: the nearest three inner points bend toward `turn` (signed
+       Menger curvature, edge radius < r_max). Fewer than 3 inner points (tight
+       corner, the longest ray is one of the outermost) with |phi| > LINE_TURN_DEG
+       counts as in the arc too.
+    4. Approach (needs r < r_max): the ray closest to the track axis ends at the
+       outer wall of the corner, D = its length projected on the axis. For an arc
+       of centre-line radius r starting at distance d, with the car at lateral
+       offset y = tpos*width/2 the axis meets the outer edge at
+       D = d + sqrt((r + width/2)^2 - (r - turn*y)^2), so
+       d = max(0, D - sqrt(...)). D >= SENSOR_NO_HIT -> nothing in view.
+    No corner found -> (0, None).'''
+    n= len(track)
+    if n != len(TRACK_SENSOR_ANGLES):
+        return 0, None
+    i_long= max(range(n), key=lambda i: (track[i], -abs(TRACK_SENSOR_ANGLES[i])))
+    phi= -(angle + math.radians(TRACK_SENSOR_ANGLES[i_long]))
+    if phi == 0.0:
+        return 0, None
+    turn= 1 if phi > 0 else -1
+    idx= range(0, i_long) if turn > 0 else range(n-1, i_long, -1)
+    g= []
+    for i in idx:
+        L= track[i]
+        if 0.0 < L < SENSOR_NO_HIT:
+            a= -(angle + math.radians(TRACK_SENSOR_ANGLES[i]))
+            g.append((L*math.cos(a), L*math.sin(a)))
+    if len(g) < 3:
+        if abs(phi) > math.radians(LINE_TURN_DEG):
+            return turn, 0.0
+        return 0, None
+    (ax, ay), (bx, by), (cx, cy)= g[0], g[1], g[2]
+    ab= math.hypot(bx - ax, by - ay)
+    bc= math.hypot(cx - bx, cy - by)
+    ac= math.hypot(cx - ax, cy - ay)
+    if ac >= CORNER_MIN_CHORD and ab > 0.0 and bc > 0.0:
+        kappa= 2.0*((bx - ax)*(cy - by) - (by - ay)*(cx - bx)) / (ab*bc*ac)
+        if turn*kappa > 0 and abs(kappa)*r_max > 1.0:
+            return turn, 0.0
+    if r is None or r >= r_max:
+        return 0, None
+    i_ax= min(range(n), key=lambda i: abs(angle + math.radians(TRACK_SENSOR_ANGLES[i])))
+    D= track[i_ax]
+    if not 0.0 < D < SENSOR_NO_HIT:
+        return 0, None
+    D*= math.cos(angle + math.radians(TRACK_SENSOR_ANGLES[i_ax]))
+    hw= 0.5*width
+    off= math.sqrt(max(0.0, (r + hw)**2 - (r - turn*tpos*hw)**2))
+    return turn, max(0.0, D - off)
+
+def racing_line(st, P, track, angle, tpos, r, width, speed):
+    '''Lateral position (trackPos units, > 0 = left) the car should follow this
+    step (spec 0024). Phases from corner_ahead() (r = corner_radius() result,
+    width = track width estimate): in the arc -> turn*line_in (apex); approach
+    within line_lead m of a corner with radius below line_r_max -> -turn*line_out
+    (outside); after an arc, for line_exit_len m -> -turn*line_exit; else 0.
+    The target is clamped to |.| <= min(line_max, edge_pos - LINE_EDGE_MARGIN)
+    and the returned position moves toward it by at most line_rate per step.
+    State lives in st['line'].'''
+    L= st.get('line')
+    if L is None:
+        L= st['line']= {'pos': 0.0, 'turn': 0, 'exit_left': 0.0}
+    turn, d= corner_ahead(track, angle, tpos, r, width, P['line_r_max'])
+    target= 0.0
+    if turn != 0 and d is not None and d <= 0.0:
+        target= turn*P['line_in']
+        L['turn']= turn
+        L['exit_left']= max(0.0, P['line_exit_len'])
+    elif turn != 0 and d is not None and d <= P['line_lead']:
+        target= -turn*P['line_out']
+        L['exit_left']= 0.0         # a new corner comes first
+    elif L['turn'] != 0 and L['exit_left'] > 0.0:
+        target= -L['turn']*P['line_exit']
+        L['exit_left']-= max(0.0, speed) / 3.6 * LINE_STEP_S
+    else:
+        L['turn']= 0
+    lim= max(0.0, min(P['line_max'], P['edge_pos'] - LINE_EDGE_MARGIN))
+    target= clip(target, -lim, lim)
+    rate= max(0.0, P['line_rate'])
+    L['pos']+= clip(target - L['pos'], -rate, rate)
+    return L['pos']
+
 def learn_observe(st, P, S, reversing):
     '''Learning over laps (spec 0020): bookkeeping of one step. Detects a new
     lap (distFromStart drops by more than half) -> learns the track length,
     raises by learn_up the caps that had no event during the lap; records a bad
     event (onset of: damage grew, |trackPos| > learn_edge_pos, |angle| >
-    learn_slip_angle; not while reversing, at most one per
+    learn_slip_angle, |slip angle beta| > learn_beta (spec 0023, only above
+    SLIP_MIN_SPEED); not while reversing, at most one per
     LEARN_REFRACTORY_STEPS) as cap = max(v_min, speedX - learn_down) on the bins
     of [p - learn_back, p]. State lives in st['learn'].'''
     L= st.get('learn')
@@ -954,6 +1096,10 @@ def learn_observe(st, P, S, reversing):
     L['dmg_prev']= dmg
     bad= (dmg_up or abs(S['trackPos']) > P['learn_edge_pos']
           or abs(S['angle']) > P['learn_slip_angle'])
+    if not bad and P['learn_beta'] < 90.0:
+        # Spec 0023: losing lateral grip (body slip angle) is a bad event too.
+        beta= slip_angle_deg(S['speedX'], S.get('speedY', 0.0))
+        bad= beta is not None and abs(beta) > P['learn_beta']
     L['since']+= 1
     if bad and not L['bad_prev'] and not reversing and L['since'] >= LEARN_REFRACTORY_STEPS:
         L['since']= 0
@@ -1048,14 +1194,16 @@ def drive_example(c, params=None):
                     key=lambda i: (track[i], -abs(TRACK_SENSOR_ANGLES[i])))
         ray_deg= TRACK_SENSOR_ANGLES[i_long]
     v_c= P['v_corner'] / 3.6                       # m/s
-    if P['corner_k'] > 0:
+    line_on= P['line_out'] != 0 or P['line_in'] != 0 or P['line_exit'] != 0
+    r= None
+    if P['corner_k'] > 0 or line_on:
         # Spec 0020: corner speed from the estimated radius instead of v_corner
-        # (no curved edge in view -> keep v_corner).
+        # (no curved edge in view -> keep v_corner). Spec 0024: r also gates the line.
         width= st.get('track_width', TRACK_WIDTH_DEFAULT)
         r, w= corner_radius(track, angle, width)
         if w is not None:
             st['track_width']= width + TRACK_WIDTH_RATE*(w - width)
-        if r is not None:
+        if r is not None and P['corner_k'] > 0:
             v_c= clip(3.6*math.sqrt(P['corner_k']*r) + P['corner_offset'],
                       P['v_min'], P['v_max']) / 3.6
     v2= braking_speed(v_c, max(0.0, d_ahead - P['dist_margin']), P['decel'],
@@ -1081,7 +1229,11 @@ def drive_example(c, params=None):
 
     # -- Steering --
     pos_gain= P['offtrack_pos_gain'] if offtrack else P['steer_pos_gain']
-    steer= P['steer_angle_gain']*angle - pos_gain*tpos
+    line_pos= 0.0               # spec 0024: lateral target, 0 = centre line
+    if line_on and not offtrack:
+        line_pos= racing_line(st, P, track, angle, tpos, r,
+                              st.get('track_width', TRACK_WIDTH_DEFAULT), speed)
+    steer= P['steer_angle_gain']*angle - pos_gain*(tpos - line_pos)
     if not offtrack:
         # Negative sensor angle = left, positive steer = left.
         steer-= P['steer_ray_gain'] * math.radians(ray_deg)
@@ -1089,6 +1241,12 @@ def drive_example(c, params=None):
         # Toward the centre: trackPos > 0 (left) -> steer right (< 0).
         steer-= math.copysign(P['edge_steer_gain']*edge_s, tpos)
     R['steer']= clip(steer, -1, 1)
+    # Steer lock (spec 0023): the wanted steer is beyond what the car can do
+    # (front tyres saturated / understeer) -> slow down below the current speed.
+    if (P['steer_sat_drop'] > 0 and not offtrack and speed > SLIP_MIN_SPEED
+            and abs(steer) > P['steer_sat']):
+        v_target= min(v_target, max(SLIP_MIN_SPEED,
+                                    speed - P['steer_sat_drop']*(abs(steer) - P['steer_sat'])))
 
     # -- Throttle / brake --
     err= v_target - speed
@@ -1111,6 +1269,15 @@ def drive_example(c, params=None):
         slip= ((wsv[2] + wsv[3]) / 2 * rr - v_ms) / v_ms
         if slip > P['tcs_slip']:
             accel*= clip(1 - P['tcs_gain']*(slip - P['tcs_slip']), 0, 1)
+    # Slip control (spec 0023): the car slides sideways (body slip angle beta
+    # over slip_beta) -> less throttle and less brake to give the tyres back
+    # lateral grip. slip_beta >= 90 never fires.
+    if P['slip_beta'] < 90.0 and (accel > 0 or brake > 0):
+        beta= slip_angle_deg(speed, S.get('speedY', 0.0))
+        if beta is not None and abs(beta) > P['slip_beta']:
+            over= abs(beta) - P['slip_beta']
+            accel*= clip(1 - P['slip_accel_gain']*over, 0, 1)
+            brake*= clip(1 - P['slip_brake_gain']*over, 0, 1)
     # High-speed brake smoothing (spec 0019): cap and rate-limit the rise.
     if brake > 0 and speed > P['brake_smooth_speed']:
         brake= min(brake, P['brake_max_hs'],
