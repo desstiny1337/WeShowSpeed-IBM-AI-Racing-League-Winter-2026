@@ -194,6 +194,42 @@ DEFAULT_PARAMS= {
     'line_rate': 0.02,          # max change of line_pos per step (0.02 -> 1.0 per second).
     'line_max': 0.8,            # upper clamp of |target|.
     'line_r_max': 200.0,        # m, only corners tighter than this get a line.
+    # -- Track map and planned speed / line (spec 0026). Every step the range
+    #    finders give the centre-line curvature kappa (1/m, > 0 = left) a few
+    #    metres ahead; it is averaged into bins of distFromStart. From the second
+    #    lap line crossing (track length known, map covered) a plan is made once
+    #    per lap: v_lim = sqrt(f*map_mu / (|kappa| - f*map_aero)) (lateral grip
+    #    map_mu + map_aero*v^2, f = per-bin grip factor learned over laps), then a
+    #    backward braking pass (braking_speed(), spec 0019) -> v_plan(s). The
+    #    target speed becomes v_plan(dfs + map_lead) clipped to
+    #    reactive - map_below .. reactive + map_margin (reactive = spec 0008/0020 target).
+    #    map_on <= 0.5 -> off (nothing runs, the driver is unchanged). --
+    'map_on': 0.0,              # > 0.5 -> map + plan on (float so CMA-ES can toggle it).
+    'map_mu': 20.0,             # m/s^2, lateral grip at zero speed in the planned corner speed.
+    'map_aero': 0.0,            # 1/m, grip growth with v^2 (downforce): a_lat = map_mu + map_aero*v^2.
+    'map_bin': 2.5,             # m, length of one map bin along distFromStart.
+    'map_smooth': 0.0,          # m, moving-average window over the curvature bins (0 = none).
+    'map_peak': 2.5,            # m, corner limit of a bin uses the max |kappa| of the bins within +-this
+                                # (the samples still blur an arc start / end by a few metres).
+    'map_live_tol': 0.1,        # laps 2+: a curvature sample seen now that is tighter than the plan's
+                                # curvature there by more than this fraction -> brake for it
+                                # (min of plan and live speed); >= MAP_LIVE_OFF -> no live check.
+    'map_lead': 5.0,            # m, the plan is read this far ahead of the car.
+    'map_margin': 40.0,         # km/h, planned target may exceed the reactive target by at most this.
+    'map_below': 300.0,         # km/h, planned target may be below the reactive target by at most this.
+    'map_accel': 0.0,           # m/s^2, forward (acceleration) pass of the plan; <= 0 -> no forward pass.
+    'map_learn_up': 0.02,       # per lap, grip factor *= 1 + this where the car was clean at the planned limit.
+    'map_learn_down': 0.08,     # per lap, grip factor *= 1 - this around a slip / edge / damage event.
+    'map_learn_win': 30.0,      # m, bins within +-this of an event get the lower grip factor.
+    'map_slip_beta': 12.0,      # deg, |slip angle beta| above this is an event for the grip factor.
+    'map_edge_pos': 1.0,        # |trackPos| above this is an event for the grip factor.
+    # Racing line from the map: corners = runs of bins with |kappa| > 1/line_r_max;
+    # line_lead m before -> -turn*map_line_out, turn-in -> apex (max |kappa|) ->
+    # +turn*map_line_in, arc end -> -turn*map_line_exit for line_exit_len m.
+    # Clamp/rate as in spec 0024 (line_max, edge_pos, line_rate). All 0 -> no map line.
+    'map_line_out': 0.0,        # target |trackPos| on the outside before turn-in.
+    'map_line_in': 0.0,         # target |trackPos| on the inside at the apex.
+    'map_line_exit': 0.0,       # target |trackPos| on the outside after the arc.
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -225,6 +261,28 @@ SLIP_MIN_SPEED= 30.0       # km/h, below this speedX the slip angle is not used 
 LINE_TURN_DEG= 10.0        # deg, with < 3 inner-edge points: longest ray this far off the track axis = in the corner.
 LINE_EDGE_MARGIN= 0.1      # |target| stays this far inside edge_pos, so the wall guard does not fight the line.
 LINE_STEP_S= 0.02          # s per step, to integrate the distance driven on the exit.
+
+# == Track map and plan (spec 0026, used only when map_on > 0.5) ==
+MAP_MIN_SPEED= 10.0        # km/h, no mapping below this speed (standing on the grid adds nothing).
+MAP_MAX_ANGLE= 0.6         # rad, no mapping and no plan while |angle| is above this (spin, recovery).
+MAP_SPAN_MAX= 25.0         # m, curvature samples over a longer centre-line interval are dropped (too blurred).
+MAP_AHEAD_MAX= 60.0        # m, samples ending farther ahead than this are dropped.
+MAP_KAPPA_MAX= 0.2         # 1/m, |curvature| above this (R < 5 m) is a bad sample.
+MAP_MIN_COVER= 0.9         # fraction of bins with samples needed before a plan is made.
+MAP_KAPPA_EPS= 1e-4        # 1/m, curvature floor in the corner speed (R = 10 km).
+MAP_AT_LIMIT= 0.95         # speedX >= this * planned speed = driving at the limit (for map_learn_up).
+MAP_BAD_RATIO= 0.9         # an event lowers the grip factor only if speedX >= this * planned speed
+                           # (well below the plan the speed was not the cause).
+MAP_F_MIN= 0.5             # lower / upper bound of the per-bin grip factor.
+MAP_F_MAX= 2.0
+MAP_W_POW= 6.0             # sample weight per bin = overlap / span^MAP_W_POW: the shortest (sharpest)
+                           # samples of a bin dominate, long chords only fill bins nothing else covers.
+MAP_LIVE_OFF= 1.0          # map_live_tol >= this -> no live cross-check.
+MAP_LIVE_KMIN= 0.002       # 1/m, live samples gentler than this (R > 500 m) are not checked.
+MAP_LIVE_SPAN_MIN= 5.0     # m, shorter live samples are not checked (a short kink of the edge
+                           # is cut by the car's path; the map keeps it as a bin mean).
+MAP_LINE_SMOOTH= 15.0      # m, moving-average window over the planned line.
+MAP_APEX_FRAC= 0.9         # apex = middle of the corner bins with |kappa| >= this * the corner's max.
 
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
@@ -733,7 +791,8 @@ class TelemetryLogger():
               'distRaced', 'speedX', 'speedY', 'trackPos', 'angle',
               'track_ahead', 'track_min', 'rpm', 'gear', 'damage',
               'steer', 'accel', 'brake', 'gear_cmd',
-              'z', 'speedZ']  # spec 0019: appended at the end, old readers unaffected.
+              'z', 'speedZ'  # spec 0019: appended at the end, old readers unaffected.
+              ] + ['track_%d' % i for i in range(len(TRACK_SENSOR_ANGLES))]  # spec 0026: raw range finders.
 
     def __init__(self, path):
         self.path= path
@@ -767,6 +826,11 @@ class TelemetryLogger():
             track_min= min(track)
         else:
             track_ahead, track_min= '', ''
+        n_rays= len(TRACK_SENSOR_ANGLES)
+        if type(track) is list and len(track) == n_rays:
+            rays= list(track)
+        else:
+            rays= [''] * n_rays
         cur_lap= S.get('curLapTime', 0)
         last_lap= S.get('lastLapTime', 0)
         dfs= S.get('distFromStart', 0)
@@ -779,7 +843,7 @@ class TelemetryLogger():
                          S.get('rpm', ''), S.get('gear', ''), damage,
                          R.get('steer', ''), R.get('accel', ''),
                          R.get('brake', ''), R.get('gear', ''),
-                         S.get('z', ''), S.get('speedZ', '')])
+                         S.get('z', ''), S.get('speedZ', '')] + rays)
         if self.steps % LOG_FLUSH_EVERY == 0:
             self.f.flush()
         # -- Summary bookkeeping --
@@ -1148,6 +1212,385 @@ def learn_speed(st, P, dfs):
         return None
     return math.sqrt(max(0.0, best)) * 3.6
 
+def map_store(M, binw, a, b, kappa):
+    '''Spec 0026: add one curvature sample = mean kappa over the centre-line
+    interval [a, b] (m of distFromStart, may run past the line) to the bins it
+    overlaps, weight = overlap / (b - a)^MAP_W_POW (shorter = sharper samples
+    count more). Bins are int(s / binw); s is folded
+    over the track length once it is known (before that, at plan time).'''
+    L= M['track_len']
+    span= b - a
+    acc= M['acc']
+    for i in range(int(math.floor(a / binw)), int(math.floor(b / binw)) + 1):
+        o= min(b, (i + 1)*binw) - max(a, i*binw)
+        if o <= 0.0:
+            continue
+        mid= max(a, i*binw) + 0.5*o
+        if L > 0:
+            mid%= L
+        key= int(mid // binw)
+        w= o / span**MAP_W_POW
+        e= acc.get(key)
+        if e is None:
+            acc[key]= [w, w*kappa]
+        else:
+            e[0]+= w
+            e[1]+= w*kappa
+
+def map_add(M, binw, dfs, track, angle, tpos, width, live=None):
+    '''Spec 0026: centre-line curvature samples from this step's range finders
+    (also appended as (s_start, s_end, kappa) to `live` if it is a list).
+    Edge points and the left/right grouping are those of corner_radius() (track
+    frame: x along the track axis at the car, y to the left). Along each edge
+    group (outermost ray first = forward along the edge):
+    1. chord j between consecutive edge points has the heading th_j = atan2(dy, dx)
+       = edge heading (exact at the arc midpoint for a circular edge); an edge
+       and the centre line have the same heading at the same distFromStart, and
+       the track axis at the car has heading 0 (the frame of 'angle').
+    2. the centre-line point beside the chord midpoint m_j is
+       c_j = m_j - n*(-sin th_j, cos th_j), n = +width/2 (left edge) / -width/2;
+       its distance along the centre line s_j = s_(j-1) + |c_j - c_(j-1)|, starting
+       from the centre-line point at the car (0, -trackPos*width/2), s = 0, th = 0.
+    3. kappa = (th_j - th_(j-1)) / (s_j - s_(j-1)) is the exact mean curvature
+       over [s_(j-1), s_j]; kept if that interval is <= MAP_SPAN_MAX long, ends
+       within MAP_AHEAD_MAX and |kappa| <= MAP_KAPPA_MAX; stored at dfs + s.
+    A group stops when its centre points stop moving forward.'''
+    n= len(track)
+    if n != len(TRACK_SENSOR_ANGLES):
+        return
+    pts= []
+    for i in range(n):
+        Lr= track[i]
+        if 0.0 < Lr < SENSOR_NO_HIT:
+            phi= -(angle + math.radians(TRACK_SENSOR_ANGLES[i]))
+            pts.append((Lr*math.cos(phi), Lr*math.sin(phi)))
+        else:
+            pts.append(None)
+    i_long= max(range(n), key=lambda i: (track[i], -abs(TRACK_SENSOR_ANGLES[i])))
+    hw= 0.5*width
+    for side, idx in ((1.0, range(0, i_long)), (-1.0, range(n-1, i_long, -1))):
+        g= [pts[i] for i in idx if pts[i] is not None]
+        s_prev, th_prev= 0.0, 0.0
+        cx_prev, cy_prev= 0.0, -tpos*hw
+        for j in range(len(g) - 1):
+            (ax, ay), (bx, by)= g[j], g[j+1]
+            dx, dy= bx - ax, by - ay
+            if dx*dx + dy*dy < CORNER_MIN_CHORD*CORNER_MIN_CHORD:
+                continue
+            th= math.atan2(dy, dx)
+            nx= side*hw
+            cx= 0.5*(ax + bx) + nx*math.sin(th)
+            cy= 0.5*(ay + by) - nx*math.cos(th)
+            ex, ey= cx - cx_prev, cy - cy_prev
+            if ex*math.cos(th_prev) + ey*math.sin(th_prev) <= 0.0:
+                break               # not forward along the track: rays crossed to another edge
+            s= s_prev + math.hypot(ex, ey)
+            if s > MAP_AHEAD_MAX:
+                break
+            span= s - s_prev
+            if span <= MAP_SPAN_MAX:
+                dth= th - th_prev
+                if dth > math.pi:
+                    dth-= 2*math.pi
+                elif dth < -math.pi:
+                    dth+= 2*math.pi
+                kappa= dth / span
+                if abs(kappa) <= MAP_KAPPA_MAX:
+                    map_store(M, binw, dfs + s_prev, dfs + s, kappa)
+                    if live is not None:
+                        live.append((s_prev, s, kappa))
+            s_prev, th_prev, cx_prev, cy_prev= s, th, cx, cy
+
+def map_smooth_circ(x, h):
+    '''Circular moving average of list x over 2*h + 1 entries.'''
+    N= len(x)
+    if h <= 0 or N < 3:
+        return list(x)
+    h= min(h, (N - 1) // 2)
+    win= 2*h + 1
+    s= sum(x[i % N] for i in range(-h, h + 1))
+    out= [0.0]*N
+    for i in range(N):
+        out[i]= s / win
+        s+= x[(i + h + 1) % N] - x[(i - h) % N]
+    return out
+
+def map_plan(M, P):
+    '''Spec 0026: speed profile and racing line for the next lap from the map.
+    Returns None (-> reactive driving) if the track length is unknown or fewer
+    than MAP_MIN_COVER of the bins have samples. Steps:
+    1. fold the bins over the track length L, N = ceil(L / map_bin) bins (the last
+       one shorter); empty bins are interpolated (circular), then a moving average
+       over map_smooth m;
+    2. corner limit v_lim = sqrt(f*mu / max(k - f*aero, MAP_KAPPA_EPS)),
+       k = max |kappa| over the bins within +-map_peak m (the samples blur the
+       start / end of an arc), mu = map_mu, aero = map_aero, f = learned grip
+       factor of the bin (1.0); clipped to v_max ('bind' = limited by its own
+       curvature, 'keff' = k per bin, for the live check map_live_speed());
+    3. backward pass from the slowest bin once around the lap:
+       v_b = min(v_b, sqrt(braking_speed(v_(b+1), distance, decel model 0019)));
+    4. map_accel > 0: forward pass v_(b+1) = min(v_(b+1), sqrt(v_b^2 + 2*map_accel*distance));
+    5. line (if map_line_out/in/exit != 0): corners = runs of bins of one sign
+       with |kappa| > 1/line_r_max; exits (line_exit_len m after the arc, not
+       past the next corner) -> -turn*map_line_exit, then approaches (line_lead m
+       before, not past the previous corner) -> -turn*map_line_out (overwrite
+       exits), then arcs: linear -turn*out -> +turn*in at the apex (middle of the
+       bins with |kappa| >= MAP_APEX_FRAC * max) -> -turn*exit at the arc end;
+       moving average over MAP_LINE_SMOOTH m.'''
+    L= M['track_len']
+    if L <= 0:
+        return None
+    binw= max(1.0, P['map_bin'])
+    N= int(math.ceil(L / binw))
+    if N < 4:
+        return None
+    last= L - (N - 1)*binw
+    sw= [0.0]*N
+    swk= [0.0]*N
+    for key, (w, wk) in M['acc'].items():
+        s= ((key + 0.5)*binw) % L
+        b= min(N - 1, int(s // binw))
+        sw[b]+= w
+        swk[b]+= wk
+    have= [b for b in range(N) if sw[b] > 0.0]
+    if len(have) < MAP_MIN_COVER*N:
+        return None
+    kap= [swk[b] / sw[b] if sw[b] > 0.0 else None for b in range(N)]
+    for j in range(len(have)):         # fill gaps (circular linear interpolation)
+        b0= have[j]
+        b1= have[(j + 1) % len(have)]
+        gap= (b1 - b0) % N
+        for t in range(1, gap):
+            kap[(b0 + t) % N]= kap[b0] + (kap[b1] - kap[b0])*t/gap
+    h= int(round(0.5*max(0.0, P['map_smooth']) / binw))
+    ks= map_smooth_circ(kap, h)
+    dist= [binw]*N                     # centre of bin b -> centre of bin b + 1
+    dist[N - 2]= 0.5*(binw + last)
+    dist[N - 1]= 0.5*(last + binw)
+    vmax= P['v_max'] / 3.6
+    f_of= M['f']
+    v= [0.0]*N
+    bind= [False]*N
+    hp= int(round(max(0.0, P['map_peak']) / binw))
+    keff= [max(abs(ks[(b + j) % N]) for j in range(-hp, hp + 1)) for b in range(N)]
+    for b in range(N):
+        f= f_of.get(b, 1.0)
+        ka= keff[b]
+        den= ka - f*P['map_aero']
+        vl= math.sqrt(max(0.0, f*P['map_mu']) / max(den, MAP_KAPPA_EPS))
+        if vl < vmax:
+            v[b]= vl
+            bind[b]= True
+        else:
+            v[b]= vmax
+    i_min= min(range(N), key=lambda b: v[b])
+    v_ref= P['decel_ref_speed'] / 3.6
+    for t in range(1, N):
+        b= (i_min - t) % N
+        nb= (b + 1) % N
+        vb= math.sqrt(max(0.0, braking_speed(v[nb], dist[b], P['decel'], P['decel_low'], v_ref)))
+        if vb < v[b]:
+            v[b]= vb
+    if P['map_accel'] > 0:
+        for t in range(N - 1):
+            b= (i_min + t) % N
+            nb= (b + 1) % N
+            va= math.sqrt(v[b]*v[b] + 2*P['map_accel']*dist[b])
+            if va < v[nb]:
+                v[nb]= va
+    line= None
+    lo, li, le= P['map_line_out'], P['map_line_in'], P['map_line_exit']
+    if lo != 0 or li != 0 or le != 0:
+        line= map_line_profile(ks, N, binw, P, lo, li, le)
+    return {'n': N, 'binw': binw, 'len': L, 'last': last, 'dist': dist,
+            'v': [x*3.6 for x in v], 'bind': bind, 'kappa': ks, 'keff': keff, 'line': line}
+
+def map_line_profile(ks, N, binw, P, lo, li, le):
+    '''Lateral target per bin (trackPos units, > 0 = left), see map_plan() step 5.'''
+    thr= 1.0 / max(1.0, P['line_r_max'])
+    corner= [(1 if k > 0 else -1) if abs(k) > thr else 0 for k in ks]
+    if all(c != 0 for c in corner) or all(c == 0 for c in corner):
+        return [0.0]*N
+    start= next(b for b in range(N) if corner[b] == 0)   # a straight bin: no run wraps over it
+    runs= []
+    b= start
+    for t in range(N):
+        i= (start + t) % N
+        if corner[i] != 0 and (t == 0 or corner[(i - 1) % N] != corner[i]):
+            runs.append([i, i, corner[i]])
+        elif corner[i] != 0:
+            runs[-1][1]= i
+    n_lead= int(round(max(0.0, P['line_lead']) / binw))
+    n_exit= int(round(max(0.0, P['line_exit_len']) / binw))
+    tgt= [0.0]*N
+    nr= len(runs)
+    for k, (i0, i1, turn) in enumerate(runs):   # exit: up to the next corner at most
+        gap= (runs[(k + 1) % nr][0] - i1 - 1) % N
+        for j in range(1, min(n_exit, gap) + 1):
+            tgt[(i1 + j) % N]= -turn*le
+    for k, (i0, i1, turn) in enumerate(runs):   # approach: back to the previous corner at most
+        gap= (i0 - runs[k - 1][1] - 1) % N
+        for j in range(1, min(n_lead, gap) + 1):
+            tgt[(i0 - j) % N]= -turn*lo
+    for i0, i1, turn in runs:
+        m= (i1 - i0) % N
+        ka= [abs(ks[(i0 + t) % N]) for t in range(m + 1)]
+        top= [t for t in range(m + 1) if ka[t] >= MAP_APEX_FRAC*max(ka)]
+        apex= (top[0] + top[-1]) // 2   # middle of the tightest part (constant-radius arc: its middle)
+        for t in range(m + 1):
+            if t <= apex:
+                u= t / apex if apex > 0 else 1.0
+                y= -lo + (li + lo)*u
+            else:
+                u= (t - apex) / (m - apex)
+                y= li - (li + le)*u
+            tgt[(i0 + t) % N]= turn*y
+    return map_smooth_circ(tgt, int(round(0.5*MAP_LINE_SMOOTH / binw)))
+
+def map_interp(plan, arr, s):
+    '''Value of per-bin list `arr` at distFromStart s (m), linear between bin
+    centres, circular over the track length.'''
+    N, binw, L= plan['n'], plan['binw'], plan['len']
+    s%= L
+    b= min(N - 1, int(s // binw))
+    c= b*binw + (0.5*binw if b < N - 1 else 0.5*plan['last'])
+    if s >= c:
+        b0, b1= b, (b + 1) % N
+        t= (s - c) / plan['dist'][b0]
+    else:
+        b0, b1= (b - 1) % N, b
+        t= 1.0 - (c - s) / plan['dist'][b0]
+    return arr[b0] + t*(arr[b1] - arr[b0])
+
+def map_observe(st, P, S, reversing):
+    '''Spec 0026: map bookkeeping of one step (state in st['map']).
+    1. Lap line (distFromStart drops by more than half, as learn_observe()):
+       track length = max distFromStart seen; grip factors are updated from the
+       finished lap (bins within map_learn_win of an event: f *= 1 - map_learn_down;
+       bins limited by their own curvature, passed at >= MAP_AT_LIMIT of the plan
+       without an event: f *= 1 + map_learn_up; f stays in MAP_F_MIN..MAP_F_MAX);
+       then a new plan (map_plan()).
+    2. While a plan exists (and not reversing): the highest speedX / v_plan per
+       bin, and events (damage grew, |trackPos| > map_edge_pos, |beta| >
+       map_slip_beta) at speedX >= MAP_BAD_RATIO * v_plan flag the bins within
+       map_learn_win (a set: one lowering per bin and lap).
+    3. Mapping (map_add()) on track, not reversing, speedX > MAP_MIN_SPEED,
+       |angle| < MAP_MAX_ANGLE; with a plan and the live check on, this step's
+       samples are kept in M['live'] (empty list otherwise) for map_live_speed().'''
+    M= st.get('map')
+    if M is None:
+        M= st['map']= {'acc': {}, 'track_len': 0.0, 'dfs_max': 0.0, 'dfs_prev': None,
+                       'plan': None, 'f': {}, 'bad': set(), 'ratio': {}, 'dmg_prev': None,
+                       'live': []}
+    M['live']= []
+    dfs= S.get('distFromStart', 0.0)
+    prev= M['dfs_prev']
+    if prev is not None and prev > LEARN_WRAP_MIN_DIST and prev - dfs > 0.5*prev:
+        M['track_len']= max(M['track_len'], M['dfs_max'])
+        M['dfs_max']= 0.0
+        plan= M['plan']
+        if plan is not None:
+            f= M['f']
+            for b in M['bad']:
+                f[b]= max(MAP_F_MIN, f.get(b, 1.0)*(1.0 - P['map_learn_down']))
+            if P['map_learn_up'] > 0:
+                for b, ratio in M['ratio'].items():
+                    if b not in M['bad'] and plan['bind'][b] and ratio >= MAP_AT_LIMIT:
+                        f[b]= min(MAP_F_MAX, f.get(b, 1.0)*(1.0 + P['map_learn_up']))
+        M['bad']= set()
+        M['ratio']= {}
+        M['plan']= map_plan(M, P)
+    M['dfs_max']= max(M['dfs_max'], dfs)
+    M['dfs_prev']= dfs
+    speed= S['speedX']
+    tpos= S['trackPos']
+    angle= S['angle']
+    dmg= S.get('damage', 0.0)
+    dmg_up= M['dmg_prev'] is not None and dmg > M['dmg_prev']
+    M['dmg_prev']= dmg
+    plan= M['plan']
+    if plan is not None and not reversing:
+        N, binw= plan['n'], plan['binw']
+        b= min(N - 1, int((dfs % plan['len']) // binw))
+        vp= plan['v'][b]
+        r= speed / vp if vp > 0 else 0.0
+        if r > M['ratio'].get(b, -1.0):
+            M['ratio'][b]= r
+        bad= dmg_up or abs(tpos) > P['map_edge_pos']
+        if not bad:
+            beta= slip_angle_deg(speed, S.get('speedY', 0.0))
+            bad= beta is not None and abs(beta) > P['map_slip_beta']
+        if bad and P['map_learn_down'] > 0 and r >= MAP_BAD_RATIO:
+            k= int(math.ceil(max(0.0, P['map_learn_win']) / binw))
+            for j in range(-k, k + 1):
+                M['bad'].add((b + j) % N)
+    if (not reversing and speed > MAP_MIN_SPEED and abs(tpos) < 1.0
+            and abs(angle) < MAP_MAX_ANGLE):
+        live= M['live'] if plan is not None and P['map_live_tol'] < MAP_LIVE_OFF else None
+        map_add(M, max(1.0, P['map_bin']), dfs, S['track'], angle, tpos,
+                st.get('track_width', TRACK_WIDTH_DEFAULT), live)
+
+def map_live_speed(st, P, plan, dfs):
+    '''Spec 0026: live cross-check of the plan (laps 2+). Each curvature sample
+    of this step (map_add(): mean kappa over [a, b] m ahead of the car) is
+    compared with the plan's curvature k (keff, the max over the bins it
+    covers); if |kappa| > (1 + map_live_tol)*k, |kappa| >= MAP_LIVE_KMIN and
+    b - a >= MAP_LIVE_SPAN_MIN, the
+    visible corner is tighter than the map says, and the car must be able to
+    brake from here to v_lim(|kappa|) (map_plan() step 2, grip factor of the
+    bin at a) within a metres: sqrt(braking_speed(v_lim, a)). Returns the
+    lowest such speed (km/h) or None (no sample tighter than the plan).'''
+    M= st.get('map')
+    if M is None or not M['live']:
+        return None
+    N, binw, L= plan['n'], plan['binw'], plan['len']
+    keff= plan['keff']
+    tol= 1.0 + max(0.0, P['map_live_tol'])
+    v_ref= P['decel_ref_speed'] / 3.6
+    best= None
+    for a, b, kappa in M['live']:
+        k= abs(kappa)
+        if k < MAP_LIVE_KMIN or b - a < MAP_LIVE_SPAN_MIN:
+            continue
+        i0= min(N - 1, int(((dfs + a) % L) // binw))
+        n= (min(N - 1, int(((dfs + b) % L) // binw)) - i0) % N
+        if k <= tol*max(keff[(i0 + j) % N] for j in range(n + 1)):
+            continue
+        f= M['f'].get(i0, 1.0)
+        vl= math.sqrt(max(0.0, f*P['map_mu']) / max(k - f*P['map_aero'], MAP_KAPPA_EPS))
+        v2= braking_speed(vl, a, P['decel'], P['decel_low'], v_ref)
+        if best is None or v2 < best:
+            best= v2
+    if best is None:
+        return None
+    return math.sqrt(max(0.0, best)) * 3.6
+
+def map_valid(st, S):
+    '''Spec 0026: the plan to use this step, or None (no plan yet, off track,
+    badly turned -> reactive driving).'''
+    M= st.get('map')
+    if M is None or M['plan'] is None:
+        return None
+    if abs(S['trackPos']) > 1.0 or abs(S['angle']) > MAP_MAX_ANGLE:
+        return None
+    return M['plan']
+
+def map_line_pos(st, P, plan, dfs):
+    '''Spec 0026: lateral position from the planned line at dfs + map_lead,
+    clamped and rate-limited exactly like racing_line() (shares st['line']).
+    None if the plan has no line.'''
+    if plan['line'] is None:
+        return None
+    L= st.get('line')
+    if L is None:
+        L= st['line']= {'pos': 0.0, 'turn': 0, 'exit_left': 0.0}
+    target= map_interp(plan, plan['line'], dfs + P['map_lead'])
+    lim= max(0.0, min(P['line_max'], P['edge_pos'] - LINE_EDGE_MARGIN))
+    target= clip(target, -lim, lim)
+    rate= max(0.0, P['line_rate'])
+    L['pos']+= clip(target - L['pos'], -rate, rate)
+    return L['pos']
+
 def drive_example(c, params=None):
     '''Rule-based driver (spec 0008): target speed from the range finders
     (braking-distance physics), proportional throttle/brake with ABS and
@@ -1165,6 +1608,9 @@ def drive_example(c, params=None):
     learning= P['learn_down'] > 0
     if learning:                # spec 0020: lap / bad-event bookkeeping
         learn_observe(st, P, S, st['reverse'] > 0)
+    map_on= P['map_on'] > 0.5
+    if map_on:                  # spec 0026: track map, grip factors, plan per lap
+        map_observe(st, P, S, st['reverse'] > 0)
 
     # -- Stuck detection -> drive in reverse for a while --
     if st['reverse'] <= 0:
@@ -1196,9 +1642,10 @@ def drive_example(c, params=None):
     v_c= P['v_corner'] / 3.6                       # m/s
     line_on= P['line_out'] != 0 or P['line_in'] != 0 or P['line_exit'] != 0
     r= None
-    if P['corner_k'] > 0 or line_on:
+    if P['corner_k'] > 0 or line_on or map_on:
         # Spec 0020: corner speed from the estimated radius instead of v_corner
         # (no curved edge in view -> keep v_corner). Spec 0024: r also gates the line.
+        # Spec 0026: the map needs the track width estimate.
         width= st.get('track_width', TRACK_WIDTH_DEFAULT)
         r, w= corner_radius(track, angle, width)
         if w is not None:
@@ -1210,6 +1657,16 @@ def drive_example(c, params=None):
                       P['decel_low'], P['decel_ref_speed'] / 3.6)
     v_target= math.sqrt(max(0.0, v2)) * 3.6        # km/h
     v_target-= P['curv_speed_gain'] * abs(ray_deg)
+    plan= map_valid(st, S) if map_on else None
+    if plan is not None:
+        # Spec 0026: the planned speed replaces the reactive target, but may
+        # exceed it by at most map_margin (something unexpected in view).
+        v_plan= map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead'])
+        v_target= clip(v_plan, v_target - P['map_below'], v_target + P['map_margin'])
+        # A corner seen now that is tighter than the map says: brake for it.
+        v_live= map_live_speed(st, P, plan, S.get('distFromStart', 0.0))
+        if v_live is not None:
+            v_target= min(v_target, v_live)
     if learning:
         # Spec 0020: respect the speed caps learned on earlier laps.
         v_learn= learn_speed(st, P, S.get('distFromStart', 0.0))
@@ -1230,7 +1687,12 @@ def drive_example(c, params=None):
     # -- Steering --
     pos_gain= P['offtrack_pos_gain'] if offtrack else P['steer_pos_gain']
     line_pos= 0.0               # spec 0024: lateral target, 0 = centre line
-    if line_on and not offtrack:
+    map_pos= None               # spec 0026: line from the map (laps 2+)
+    if plan is not None:
+        map_pos= map_line_pos(st, P, plan, S.get('distFromStart', 0.0))
+    if map_pos is not None:
+        line_pos= map_pos
+    elif line_on and not offtrack:
         line_pos= racing_line(st, P, track, angle, tpos, r,
                               st.get('track_width', TRACK_WIDTH_DEFAULT), speed)
     steer= P['steer_angle_gain']*angle - pos_gain*(tpos - line_pos)
