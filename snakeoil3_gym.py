@@ -230,6 +230,45 @@ DEFAULT_PARAMS= {
     'map_line_out': 0.0,        # target |trackPos| on the outside before turn-in.
     'map_line_in': 0.0,         # target |trackPos| on the inside at the apex.
     'map_line_exit': 0.0,       # target |trackPos| on the outside after the arc.
+    # -- Planned line + path tracking (spec 0027, needs map_on). With a plan
+    #    (laps 2+) a minimum-curvature line is fitted inside the mapped track
+    #    (path_line()), its speed profile comes from a speed-dependent grip model
+    #    (lateral a(v) = path_grip*f*min(path_a0 + path_a2*v^2, path_amax), braking
+    #    b(v) = min(path_b0 + path_b2*v^2, path_bmax), friction ellipse path_ellipse)
+    #    and replaces the plan speed of spec 0026; the steering follows the line
+    #    (path_steer(): curvature feed-forward + pure-pursuit correction). Off
+    #    track / no plan -> the reactive steering of spec 0008/0026.
+    #    path_on <= 0.5 -> off (nothing runs, the driver is unchanged). Values of
+    #    path_margin/grip/ldt/us/err_max/exit: tuned in TORCS (spec 0027, PERUN quick runs),
+    #    best with map_margin 10 and map_below 5. --
+    'path_on': 0.0,             # > 0.5 -> line + path tracking on (only with map_on > 0.5).
+    'path_margin': 2.0,         # m, the line keeps this far from each track edge (car centre).
+    'path_a0': 8.0,             # m/s^2, lateral grip at zero speed (measured 8 + 0.014*v^2).
+    'path_a2': 0.014,           # 1/m, lateral grip growth with v^2 (downforce).
+    'path_amax': 40.0,          # m/s^2, cap of the lateral grip (no data above 160 km/h).
+    'path_grip': 0.85,          # multiplier of the lateral grip model (safety / CMA-ES knob).
+    'path_b0': 14.0,            # m/s^2, braking deceleration at zero speed.
+    'path_b2': 0.005,           # 1/m, braking deceleration growth with v^2.
+    'path_bmax': 40.0,          # m/s^2, cap of the braking deceleration.
+    'path_ellipse': 0.5,        # 0..1, braking in a corner uses 1 - e + e*sqrt(1 - (a_lat/a_max)^2) of b(v).
+    'path_acc0': 0.0,           # m/s^2, forward (traction) pass: a = min(path_acc0, path_power/v) - drag;
+                                # <= 0 -> no forward pass (the target is a limit, the car accelerates anyway).
+    'path_power': 400.0,        # W/kg (m^2/s^3), power / mass of the traction model.
+    'path_ld0': 6.0,            # m, pure-pursuit look-ahead at zero speed.
+    'path_ldt': 0.4,            # s, look-ahead grows by this times the speed (m/s).
+    'path_ff': 1.0,             # weight of the planned-curvature feed-forward (0 = plain pure pursuit).
+    'path_ff_t': 0.1,           # s, the feed-forward curvature is read this far ahead (speed * this).
+    'path_us': 0.002,           # rad per m/s^2 of lateral acceleration added to the wheel angle (understeer).
+    'path_slip': 0.0,           # rad added to the wheel angle at the lateral grip limit of the model
+                                # (times v^2*k / a(v), clipped to +-1.5): tyre slip angle.
+    'path_err_max': 5.0,        # m, the tracked lateral error is capped at this: a larger offset of the
+                                # car from the line becomes a line offset that fades over path_blend
+                                # (a small cap hides the error from the steering: 1 m lost the car in TORCS).
+    'path_blend': 80.0,         # m, distance over which an offset to the line fades (e^-1): joining
+                                # the line on lap 2, after a slide, when a new plan replaces the old one.
+    'path_exit': 0.0,           # throttle *= 1 - path_exit*(1 - sqrt(1 - r^2)) on the line, r = lateral
+                                # grip used on the planned curve (friction ellipse; 0 = off: in TORCS it
+                                # left the car coasting through long corners).
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -284,6 +323,21 @@ MAP_LIVE_SPAN_MIN= 5.0     # m, shorter live samples are not checked (a short ki
 MAP_LINE_SMOOTH= 15.0      # m, moving-average window over the planned line.
 MAP_APEX_FRAC= 0.9         # apex = middle of the corner bins with |kappa| >= this * the corner's max.
 
+# == Planned line and path tracking (spec 0027, used only when map_on and path_on > 0.5) ==
+PATH_NODE_M= 5.0           # m, spacing of the line nodes along the centre line (rounded to whole map bins).
+PATH_SWEEPS= 16            # int, relaxation sweeps per level of the line (estimated lap time within
+                           # 0.1 % of 50 sweeps; ~23 ms per plan on 3.6 km, ~41 ms on 6.3 km).
+PATH_MIN_NODES= 8          # the coarsest level of the line keeps at least this many nodes.
+PATH_WORK_STEP= 1000       # node updates of the line per driving step (~1 ms): the plan is spread over
+                           # ~30-60 steps (0.6-1.2 s) so no step is late for the server (spec 0027 fix).
+PATH_CHUNK= 300            # iterations of the other plan loops (bins / nodes) per driving step.
+PATH_CLOSE_MAX= 0.5        # rad, mapped heading change over a lap farther than this from k*2*pi -> no line.
+PATH_WHEELBASE= 2.95       # m, car1-ow1 wheelbase (front axle +1.6 m, rear axle -1.35 m from the CG).
+PATH_REAR= 1.35            # m, CG -> rear axle: the reference point of the pure pursuit.
+PATH_STEER_LOCK= math.radians(21.0)  # rad, car1-ow1 front wheel angle at steer = 1.
+PATH_DRAG= 0.0003          # 1/m, aero drag / mass (Cx 0.32) in the forward pass: a_drag = this * v^2.
+PATH_ELLIPSE_MIN= 0.1      # braking left at the lateral limit (fraction of b(v)) whatever path_ellipse.
+PATH_MIN_SPEED= 10.0       # km/h, below this the reactive steering is used.
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
     it. Raises ValueError on unreadable file, unknown keys or non-numbers.'''
@@ -793,6 +847,11 @@ class TelemetryLogger():
               'steer', 'accel', 'brake', 'gear_cmd',
               'z', 'speedZ'  # spec 0019: appended at the end, old readers unaffected.
               ] + ['track_%d' % i for i in range(len(TRACK_SENSOR_ANGLES))]  # spec 0026: raw range finders.
+    # Spec 0027: path tracking diagnostics, empty unless the driver follows a planned line
+    # (path_active 0 = a line exists but the reactive steering is used this step).
+    PATH_COLUMNS= ['path_active', 'path_line_pos', 'path_err', 'path_head_err', 'path_ld',
+                   'path_v_plan', 'path_kappa']
+    columns= columns + PATH_COLUMNS
 
     def __init__(self, path):
         self.path= path
@@ -817,8 +876,9 @@ class TelemetryLogger():
         self.laps= []               # Completed lap times, s.
         self.params_note= None      # Optional one-line driver params description.
 
-    def log(self, S, R):
-        '''S = server state dict (c.S.d), R = driver action dict (c.R.d).'''
+    def log(self, S, R, diag=None):
+        '''S = server state dict (c.S.d), R = driver action dict (c.R.d),
+        diag = spec 0027 path diagnostics tuple (PATH_COLUMNS order, may be shorter) or None.'''
         self.steps+= 1
         track= S.get('track')
         if type(track) is list and len(track) > LOG_TRACK_AHEAD_IDX:
@@ -843,7 +903,9 @@ class TelemetryLogger():
                          S.get('rpm', ''), S.get('gear', ''), damage,
                          R.get('steer', ''), R.get('accel', ''),
                          R.get('brake', ''), R.get('gear', ''),
-                         S.get('z', ''), S.get('speedZ', '')] + rays)
+                         S.get('z', ''), S.get('speedZ', '')] + rays
+                        + [('%.4g' % x if isinstance(x, float) else x) for x in (diag or ())]
+                        + [''] * (len(self.PATH_COLUMNS) - len(diag or ())))
         if self.steps % LOG_FLUSH_EVERY == 0:
             self.f.flush()
         # -- Summary bookkeeping --
@@ -1315,7 +1377,7 @@ def map_smooth_circ(x, h):
         s+= x[(i + h + 1) % N] - x[(i - h) % N]
     return out
 
-def map_plan(M, P):
+def map_plan(M, P, width=None):
     '''Spec 0026: speed profile and racing line for the next lap from the map.
     Returns None (-> reactive driving) if the track length is unknown or fewer
     than MAP_MIN_COVER of the bins have samples. Steps:
@@ -1336,7 +1398,10 @@ def map_plan(M, P):
        before, not past the previous corner) -> -turn*map_line_out (overwrite
        exits), then arcs: linear -turn*out -> +turn*in at the apex (middle of the
        bins with |kappa| >= MAP_APEX_FRAC * max) -> -turn*exit at the arc end;
-       moving average over MAP_LINE_SMOOTH m.'''
+       moving average over MAP_LINE_SMOOTH m.
+    6. spec 0027, path_on > 0.5 and `width` (track width estimate, m) given:
+       minimum-curvature line and its speed profile (path_plan()) replace 'v',
+       'bind' and 'line'; 'path' = its geometry for path_steer() (None otherwise).'''
     L= M['track_len']
     if L <= 0:
         return None
@@ -1402,8 +1467,14 @@ def map_plan(M, P):
     lo, li, le= P['map_line_out'], P['map_line_in'], P['map_line_exit']
     if lo != 0 or li != 0 or le != 0:
         line= map_line_profile(ks, N, binw, P, lo, li, le)
+    path= None
+    if P['path_on'] > 0.5 and width is not None:
+        res= path_plan(ks, N, binw, L, last, width, P, f_of)
+        if res is not None:
+            v, bind, line, path= res
     return {'n': N, 'binw': binw, 'len': L, 'last': last, 'dist': dist,
-            'v': [x*3.6 for x in v], 'bind': bind, 'kappa': ks, 'keff': keff, 'line': line}
+            'v': [x*3.6 for x in v], 'bind': bind, 'kappa': ks, 'keff': keff, 'line': line,
+            'path': path}
 
 def map_line_profile(ks, N, binw, P, lo, li, le):
     '''Lateral target per bin (trackPos units, > 0 = left), see map_plan() step 5.'''
@@ -1446,6 +1517,381 @@ def map_line_profile(ks, N, binw, P, lo, li, le):
                 y= li - (li + le)*u
             tgt[(i0 + t) % N]= turn*y
     return map_smooth_circ(tgt, int(round(0.5*MAP_LINE_SMOOTH / binw)))
+
+def path_menger(ax, ay, bx, by, cx, cy):
+    '''Signed curvature (1/m, > 0 = left turn) of the circle through a, b, c.'''
+    abx, aby= bx - ax, by - ay
+    bcx, bcy= cx - bx, cy - by
+    acx, acy= cx - ax, cy - ay
+    d= (abx*abx + aby*aby)*(bcx*bcx + bcy*bcy)*(acx*acx + acy*acy)
+    if d <= 0.0:
+        return 0.0
+    return 2.0*(abx*bcy - aby*bcx) / math.sqrt(d)
+
+def path_alat(P, v, f):
+    '''Spec 0027: lateral grip (m/s^2) at speed v (m/s) with grip factor f:
+    f*path_grip*min(path_a0 + path_a2*v^2, path_amax).'''
+    return f*P['path_grip']*min(P['path_a0'] + P['path_a2']*v*v, P['path_amax'])
+
+def path_vlim(P, k, f):
+    '''Spec 0027: highest speed (m/s) on a path of curvature k (1/m) with the
+    lateral grip of path_alat(): v^2*|k| = g*min(a0 + a2*v^2, amax), g = f*path_grip,
+    so v^2 = min(g*amax / |k|, g*a0 / (|k| - g*a2)) (second term only if |k| > g*a2).'''
+    g= f*P['path_grip']
+    k= max(abs(k), MAP_KAPPA_EPS)
+    v2= g*P['path_amax'] / k
+    den= k - g*P['path_a2']
+    if den > 0.0:
+        v2= min(v2, g*P['path_a0'] / den)
+    return math.sqrt(max(0.0, v2))
+
+def path_run(gen):
+    '''Run a planning generator (path_line_gen(), path_plan_gen(), map_plan_job())
+    to the end in one go and return its result.'''
+    try:
+        while True:
+            next(gen)
+    except StopIteration as done:
+        return done.value
+
+def path_line(cx, cy, nx, ny, nmax):
+    '''Spec 0027: path_line_gen() in one go (offline use / tests).'''
+    return path_run(path_line_gen(cx, cy, nx, ny, nmax))
+
+def path_line_gen(cx, cy, nx, ny, nmax):
+    '''Spec 0027 (generator: yields every PATH_WORK_STEP node updates, returns
+    the lanes): minimum-curvature line through a closed ring of nodes. Node i
+    moves along its unit normal (nx, ny) by lane[i] in -nmax..nmax (m, > 0 =
+    left) from its centre-line point (cx, cy). Relaxation as in the K1999 TORCS
+    robot (R. Coulom): each node in turn gets the curvature of the circle through
+    it and its two neighbours equal to the length-weighted mean of the
+    neighbours' curvatures (at the minimum of sum kappa^2 the curvature is linear
+    between the points where the line touches its limits). The node is put on
+    the chord D of its neighbours (lane n0, curvature 0) and moved by
+    target / (d kappa / d lane); for a point at fraction t of the chord
+    d kappa / d lane = -2*cross(D, N) / (t*(1 - t)*|D|^3) exactly; then clipped.
+    Coarse to fine: node strides 2^k .. 1 (the coarsest keeps >= PATH_MIN_NODES
+    nodes), PATH_SWEEPS sweeps each; nodes new in a level start linearly
+    interpolated. Returns the lanes (m).'''
+    Nn= len(cx)
+    lane= [0.0]*Nn
+    px= list(cx)
+    py= list(cy)
+    step= 1
+    while Nn // (2*step) >= PATH_MIN_NODES:
+        step*= 2
+    first= True
+    work= 0
+    while step >= 1:
+        idx= list(range(0, Nn, step))
+        if not first:
+            for i in range(step, Nn, 2*step):   # new nodes: between the coarser ones
+                a= i - step
+                b= i + step if i + step < Nn else 0
+                gap= (b - a) % Nn
+                n= lane[a] + (lane[b] - lane[a])*step/gap
+                lane[i]= n
+                px[i]= cx[i] + n*nx[i]
+                py[i]= cy[i] + n*ny[i]
+        first= False
+        M= len(idx)
+        nb= [(idx[q - 2], idx[q - 1], idx[q], idx[(q + 1) % M], idx[(q + 2) % M]) for q in range(M)]
+        sq= math.sqrt
+        for _ in range(PATH_SWEEPS):
+            if work > 0 and work + M > PATH_WORK_STEP:
+                work= 0
+                yield               # one step's share done
+            work+= M
+            for aa, a, i, c, cc in nb:
+                # neighbours aa, a | node i | c, cc; curvatures at a and c inline (path_menger())
+                ax= px[a]; ay= py[a]
+                ex= px[c]; ey= py[c]
+                ux= ax - px[aa]; uy= ay - py[aa]        # aa -> a
+                abx= px[i] - ax; aby= py[i] - ay        # a -> i
+                bcx= ex - px[i]; bcy= ey - py[i]        # i -> c
+                wx= px[cc] - ex; wy= py[cc] - ey        # c -> cc
+                l0s= abx*abx + aby*aby
+                l1s= bcx*bcx + bcy*bcy
+                d0= (ux*ux + uy*uy)*l0s*((ux + abx)**2 + (uy + aby)**2)
+                d1= l1s*(wx*wx + wy*wy)*((bcx + wx)**2 + (bcy + wy)**2)
+                if d0 <= 0.0 or d1 <= 0.0:
+                    continue
+                l0= sq(l0s)
+                l1= sq(l1s)
+                target= (l1*2.0*(ux*aby - uy*abx)/sq(d0) + l0*2.0*(bcx*wy - bcy*wx)/sq(d1)) / (l0 + l1)
+                dx= abx + bcx; dy= aby + bcy            # chord a -> c
+                nxi= nx[i]; nyi= ny[i]
+                cxi= cx[i]; cyi= cy[i]
+                den= dx*nyi - dy*nxi
+                d2= dx*dx + dy*dy
+                if -1e-9 < den < 1e-9:
+                    continue
+                n0= (dy*(cxi - ax) - dx*(cyi - ay)) / den
+                t= ((cxi + n0*nxi - ax)*dx + (cyi + n0*nyi - ay)*dy) / d2
+                if not 0.0 < t < 1.0:
+                    continue
+                n= n0 - target*t*(1.0 - t)*d2*sq(d2) / (2.0*den)
+                if n > nmax:
+                    n= nmax
+                elif n < -nmax:
+                    n= -nmax
+                lane[i]= n
+                px[i]= cxi + n*nxi
+                py[i]= cyi + n*nyi
+        step//= 2
+    return lane
+
+def path_plan(ks, N, binw, L, last, width, P, f_of):
+    '''Spec 0027: path_plan_gen() in one go (map_plan() with `width`; offline use).'''
+    return path_run(path_plan_gen(ks, N, binw, L, last, width, P, f_of))
+
+def map_plan_job(M, P, width):
+    '''Spec 0027 (generator, one next() per step from map_observe()): the plan of
+    map_plan() (spec 0026 part, 2-3 ms) in the first step, then the line and its
+    speed profile (path_plan_gen()) a piece per step. Returns the plan (without
+    a line if it cannot be built: the spec 0026 plan), or None.'''
+    plan= map_plan(M, P)
+    if plan is None:
+        return None
+    f_of= dict(M['f'])
+    yield
+    res= yield from path_plan_gen(plan['kappa'], plan['n'], plan['binw'], plan['len'],
+                                  plan['last'], width, P, f_of)
+    if res is not None:
+        v, bind, line, path= res
+        plan= dict(plan, v=[x*3.6 for x in v], bind=bind, line=line, path=path)
+    return plan
+
+def path_plan_gen(ks, N, binw, L, last, width, P, f_of):
+    '''Spec 0027 (generator: yields about every PATH_WORK_STEP units of work, so
+    one step never carries the whole plan): line and speed profile from the map.
+    ks = centre-line curvature per bin (1/m), N bins of binw m (the last one
+    `last` m), L = track length, width = track width estimate (m), f_of = learned
+    grip factor per bin (spec 0026). Returns (v per bin (m/s), bind per bin,
+    line per bin (trackPos units), geometry G for path_steer()) or None.
+    1. Centre line: heading and position integrated over the bins (heading at the
+       start line 0, the map's own frame). The heading change over the lap must
+       be within PATH_CLOSE_MAX of k*2*pi; the rest is spread over the bins in
+       proportion to |kappa|, the position gap at the end linearly over s.
+    2. Nodes every m bins (m*binw ~ PATH_NODE_M; a last segment shorter than half
+       of that is merged); line = path_line() within +-(width/2 - path_margin).
+    3. Path curvature kp at a node = circle through it and its neighbours;
+       v_lim = path_vlim(kp, f), clipped to v_max ('bind' = below v_max).
+    4. Backward pass from the slowest node: v_j = min(v_j, sqrt(v_(j+1)^2 +
+       2*b*ds)), b = min(path_b0 + path_b2*v_(j+1)^2, path_bmax) times
+       max(PATH_ELLIPSE_MIN, 1 - e + e*sqrt(1 - r^2)), r = v_(j+1)^2*|kp| /
+       path_alat() on the segment (friction ellipse, e = path_ellipse), ds = path length.
+    5. path_acc0 > 0: forward pass with a = min(path_acc0, path_power / v) -
+       PATH_DRAG*v^2 (same ellipse factor).
+    6. Per bin: linear between the nodes.'''
+    m= max(1, int(round(PATH_NODE_M / binw)))
+    h= m*binw
+    Nn= int(math.ceil(N / m))
+    if L - (Nn - 1)*h < 0.5*h:
+        Nn-= 1
+    if Nn < 2*PATH_MIN_NODES:
+        return None
+    lens= [binw]*N
+    lens[N - 1]= last
+    tot= 0.0
+    sab= 0.0
+    for b in range(N):
+        tot+= ks[b]*lens[b]
+        sab+= abs(ks[b])*lens[b]
+    err= 2*math.pi*round(tot / (2*math.pi)) - tot
+    if sab <= 0.0 or abs(err) > PATH_CLOSE_MAX:
+        return None
+    corr= err / sab
+    x= y= th= 0.0
+    xs, ys, ths= [0.0], [0.0], [0.0]
+    for b in range(N):
+        if b % PATH_CHUNK == PATH_CHUNK - 1:
+            yield
+        d= (ks[b] + corr*abs(ks[b]))*lens[b]
+        tm= th + 0.5*d
+        x+= lens[b]*math.cos(tm)
+        y+= lens[b]*math.sin(tm)
+        th+= d
+        xs.append(x)
+        ys.append(y)
+        ths.append(th)
+    yield
+    cx, cy, cth, nx, ny= [], [], [], [], []
+    for j in range(Nn):
+        b= j*m
+        u= b*binw / L
+        cx.append(xs[b] - x*u)
+        cy.append(ys[b] - y*u)
+        cth.append(ths[b])
+        nx.append(-math.sin(ths[b]))
+        ny.append(math.cos(ths[b]))
+    hw= 0.5*width
+    yield
+    lane= yield from path_line_gen(cx, cy, nx, ny, max(0.0, hw - P['path_margin']))
+    yield
+    px= [cx[j] + lane[j]*nx[j] for j in range(Nn)]
+    py= [cy[j] + lane[j]*ny[j] for j in range(Nn)]
+    kp, ds= [0.0]*Nn, [0.0]*Nn
+    fn= [f_of.get(min(N - 1, j*m), 1.0) for j in range(Nn)]
+    vmax= P['v_max'] / 3.6
+    v= [0.0]*Nn
+    bn= [False]*Nn
+    for j in range(Nn):
+        if j % PATH_CHUNK == PATH_CHUNK - 1:
+            yield
+        j1= (j + 1) % Nn
+        kp[j]= path_menger(px[j - 1], py[j - 1], px[j], py[j], px[j1], py[j1])
+        ds[j]= math.hypot(px[j1] - px[j], py[j1] - py[j])
+        vl= path_vlim(P, kp[j], fn[j])
+        if vl < vmax:
+            v[j]= vl
+            bn[j]= True
+        else:
+            v[j]= vmax
+    e= clip(P['path_ellipse'], 0.0, 1.0)
+    i_min= min(range(Nn), key=lambda j: v[j])
+    yield
+    for t in range(1, Nn):
+        if t % PATH_CHUNK == 0:
+            yield
+        j= (i_min - t) % Nn
+        v1= v[(j + 1) % Nn]
+        k= 0.5*(abs(kp[j]) + abs(kp[(j + 1) % Nn]))
+        r= min(1.0, v1*v1*k / max(path_alat(P, v1, fn[j]), 1e-6))
+        a= min(P['path_b0'] + P['path_b2']*v1*v1, P['path_bmax'])
+        a*= max(PATH_ELLIPSE_MIN, 1.0 - e + e*math.sqrt(1.0 - r*r))
+        vb= math.sqrt(v1*v1 + 2.0*max(0.0, a)*ds[j])
+        if vb < v[j]:
+            v[j]= vb
+    if P['path_acc0'] > 0:
+        for t in range(Nn - 1):
+            if t % PATH_CHUNK == PATH_CHUNK - 1:
+                yield
+            j= (i_min + t) % Nn
+            v0= v[j]
+            k= 0.5*(abs(kp[j]) + abs(kp[(j + 1) % Nn]))
+            r= min(1.0, v0*v0*k / max(path_alat(P, v0, fn[j]), 1e-6))
+            a= min(P['path_acc0'], P['path_power'] / max(v0, 1.0)) - PATH_DRAG*v0*v0
+            a*= max(PATH_ELLIPSE_MIN, 1.0 - e + e*math.sqrt(1.0 - r*r))
+            va= math.sqrt(max(0.0, v0*v0 + 2.0*a*ds[j]))
+            if va < v[(j + 1) % Nn]:
+                v[(j + 1) % Nn]= va
+    G= {'len': L, 'h': h, 'nn': Nn, 'w': width, 'cx': cx, 'cy': cy, 'th': cth,
+        'lane': lane, 'kp': kp, 'v': v}
+    vb_, bb_, lb_= [0.0]*N, [False]*N, [0.0]*N
+    for b in range(N):
+        if b % PATH_CHUNK == 0:
+            yield
+        j, t, _= path_at(G, b*binw + 0.5*(binw if b < N - 1 else last))
+        j1= (j + 1) % Nn
+        vb_[b]= v[j] + t*(v[j1] - v[j])
+        bb_[b]= bn[j] if t < 0.5 else bn[j1]
+        lb_[b]= (lane[j] + t*(lane[j1] - lane[j])) / hw
+    return vb_, bb_, lb_, G
+
+def path_at(G, s):
+    '''Spec 0027: node j, fraction t (0..1) and length of the node segment that
+    contains centre-line distance s (m, folded over the lap).'''
+    s%= G['len']
+    j= min(G['nn'] - 1, int(s // G['h']))
+    seg= G['h'] if j < G['nn'] - 1 else G['len'] - j*G['h']
+    return j, (s - j*G['h']) / seg, seg
+
+def path_pose(G, s):
+    '''Spec 0027: centre-line point (x, y), heading th, line lane n (m) and
+    d lane / ds at distance s. Inside a node segment the heading changes
+    linearly (constant curvature): position by the mid-heading.'''
+    j, t, seg= path_at(G, s)
+    j1= (j + 1) % G['nn']
+    th0= G['th'][j]
+    dth= (G['th'][j1] - th0 + math.pi) % (2*math.pi) - math.pi
+    u= t*seg
+    tm= th0 + 0.5*dth*t
+    ln= G['lane']
+    return (G['cx'][j] + u*math.cos(tm), G['cy'][j] + u*math.sin(tm), th0 + dth*t,
+            ln[j] + t*(ln[j1] - ln[j]), (ln[j1] - ln[j]) / seg)
+
+def path_pursuit(rx, ry, phi, tx, ty):
+    '''Pure-pursuit curvature (1/m, > 0 = left): the circle through the
+    reference point (rx, ry) tangent to heading phi and through the target.'''
+    dx, dy= tx - rx, ty - ry
+    d2= dx*dx + dy*dy
+    if d2 < 1e-6:
+        return 0.0
+    return 2.0*(-math.sin(phi)*dx + math.cos(phi)*dy) / d2
+
+def path_steer(P, G, ps, dfs, tpos, angle, speed):
+    '''Spec 0027: (raw steer before the -1..1 clip, planned path curvature at
+    the car) that follows the planned line, or None (-> reactive steering)
+    below PATH_MIN_SPEED. ps = state {'G': line followed last step or None,
+    'o': line offset, m}. The commanded line is lane(s) + o: when following
+    starts o = y - lane (the line starts at the car), when a new plan replaces
+    the old one o keeps the commanded line continuous, and if the car is farther
+    than path_err_max from the commanded line the excess goes into o (no hard
+    pull back). o fades as exp(-distance / path_blend); the target point gets
+    o*exp(-Ld / path_blend).
+    Frame of the map (path_plan()): the centre
+    line at s = distFromStart has the point C(s) and heading th(s); the car's CG
+    is C + y*(-sin th, cos th), y = trackPos*width/2 (> 0 = left), heading
+    phi = th - angle (angle = track direction - car yaw).
+    Target T = line point at s + Ld, Ld = path_ld0 + path_ldt*v (m, v in m/s).
+    Pure pursuit from the rear axle (PATH_REAR behind the CG): k_pp = 2*y_T / |T - rear|^2
+    (y_T = T lateral in the car frame). Feed-forward: k = k_pp + path_ff*(kp(s +
+    v*path_ff_t) - k_ref), k_ref = the same pursuit from the line itself at s
+    (on the line k = the planned curvature, no corner cutting; off it the
+    pursuit difference pulls back). Wheel angle delta = atan(PATH_WHEELBASE*k) +
+    path_us*v^2*k; steer = delta / PATH_STEER_LOCK.'''
+    if speed < PATH_MIN_SPEED:
+        ps['G']= None
+        return None
+    hw= 0.5*G['w']
+    cx0, cy0, th0, n0, dn0= path_pose(G, dfs)
+    y= tpos*hw
+    if ps['G'] is not G:
+        if ps['G'] is not None:     # new plan: the commanded line stays where it was
+            ps['o']+= path_pose(ps['G'], dfs)[3] - n0
+        else:                       # start: the commanded line starts at the car
+            ps['o']= y - n0
+        ps['G']= G
+    blend= max(1.0, P['path_blend'])
+    v= speed / 3.6
+    o= ps['o']
+    e= y - n0 - o
+    lim= max(0.0, P['path_err_max'])
+    if abs(e) > lim:
+        o+= e - math.copysign(lim, e)
+    o*= math.exp(-v*LINE_STEP_S / blend)
+    ps['o']= o
+    n0+= o
+    dn0-= o / blend
+    sn, cs= math.sin(th0), math.cos(th0)
+    phi= th0 - angle
+    ld= max(1.0, P['path_ld0'] + P['path_ldt']*v)
+    cx1, cy1, th1, n1, _= path_pose(G, dfs + ld)
+    n1+= o*math.exp(-ld / blend)
+    tx, ty= cx1 - n1*math.sin(th1), cy1 + n1*math.cos(th1)
+    k= path_pursuit(cx0 - y*sn - PATH_REAR*math.cos(phi), cy0 + y*cs - PATH_REAR*math.sin(phi),
+                    phi, tx, ty)
+    kp= G['kp']
+    nn= G['nn']
+    ff= P['path_ff']
+    if ff != 0.0:
+        php= th0 + math.atan(dn0)
+        k_ref= path_pursuit(cx0 - n0*sn - PATH_REAR*math.cos(php), cy0 + n0*cs - PATH_REAR*math.sin(php),
+                            php, tx, ty)
+        j, t, _= path_at(G, dfs + v*max(0.0, P['path_ff_t']))
+        k+= ff*(kp[j] + t*(kp[(j + 1) % nn] - kp[j]) - k_ref)
+    delta= math.atan(PATH_WHEELBASE*k) + P['path_us']*v*v*k
+    if P['path_slip'] != 0.0:
+        # Tyre slip angle grows with the share of the lateral grip used (about the
+        # same angle at the limit at any speed): + path_slip * v^2*k / a(v), |share| <= 1.5.
+        delta+= P['path_slip']*clip(v*v*k / max(path_alat(P, v, 1.0), 1e-6), -1.5, 1.5)
+    j, t, _= path_at(G, dfs)
+    # For the --log diagnostics: command line (trackPos), lateral error (m, > 0 = car left
+    # of it), heading error (rad, > 0 = car points left of it), look-ahead (m).
+    he= (phi - th0 - math.atan(dn0) + math.pi) % (2*math.pi) - math.pi
+    ps['diag']= (n0 / hw, y - n0, he, ld)
+    return delta / PATH_STEER_LOCK, kp[j] + t*(kp[(j + 1) % nn] - kp[j])
 
 def map_interp(plan, arr, s):
     '''Value of per-bin list `arr` at distFromStart s (m), linear between bin
@@ -1499,7 +1945,21 @@ def map_observe(st, P, S, reversing):
                         f[b]= min(MAP_F_MAX, f.get(b, 1.0)*(1.0 + P['map_learn_up']))
         M['bad']= set()
         M['ratio']= {}
-        M['plan']= map_plan(M, P)
+        if P['path_on'] > 0.5:
+            # Spec 0027: the new plan (with the line) is computed a piece per step
+            # (map_plan_job()); the old plan stays in use until it is ready.
+            M['job']= map_plan_job(M, P, st.get('track_width', TRACK_WIDTH_DEFAULT))
+            M['job_new']= True  # its first piece runs next step (this one updated the factors)
+        else:
+            M['plan']= map_plan(M, P)
+    if M.get('job_new'):
+        M['job_new']= False
+    elif M.get('job') is not None:
+        try:
+            next(M['job'])
+        except StopIteration as done:
+            M['job']= None
+            M['plan']= done.value
     M['dfs_max']= max(M['dfs_max'], dfs)
     M['dfs_prev']= dfs
     speed= S['speedX']
@@ -1557,7 +2017,10 @@ def map_live_speed(st, P, plan, dfs):
         if k <= tol*max(keff[(i0 + j) % N] for j in range(n + 1)):
             continue
         f= M['f'].get(i0, 1.0)
-        vl= math.sqrt(max(0.0, f*P['map_mu']) / max(k - f*P['map_aero'], MAP_KAPPA_EPS))
+        if plan['path'] is not None:
+            vl= path_vlim(P, k, f)      # spec 0027: the grip model of the planned line
+        else:
+            vl= math.sqrt(max(0.0, f*P['map_mu']) / max(k - f*P['map_aero'], MAP_KAPPA_EPS))
         v2= braking_speed(vl, a, P['decel'], P['decel_low'], v_ref)
         if best is None or v2 < best:
             best= v2
@@ -1611,6 +2074,8 @@ def drive_example(c, params=None):
     map_on= P['map_on'] > 0.5
     if map_on:                  # spec 0026: track map, grip factors, plan per lap
         map_observe(st, P, S, st['reverse'] > 0)
+    if 'diag' in st:            # spec 0027: --log diagnostics of this step only
+        st['diag']= None
 
     # -- Stuck detection -> drive in reverse for a while --
     if st['reverse'] <= 0:
@@ -1699,6 +2164,20 @@ def drive_example(c, params=None):
     if not offtrack:
         # Negative sensor angle = left, positive steer = left.
         steer-= P['steer_ray_gain'] * math.radians(ray_deg)
+    on_path= None               # spec 0027: (steer, planned curvature) while following the line
+    if plan is not None and plan['path'] is not None:
+        # Spec 0027: follow the planned line (None -> keep the reactive steer).
+        on_path= path_steer(P, plan['path'], st.setdefault('path', {'G': None, 'o': 0.0}),
+                            S.get('distFromStart', 0.0), tpos, angle, speed)
+        if on_path is not None:
+            steer= on_path[0]
+            # --log diagnostics (TelemetryLogger.PATH_COLUMNS)
+            st['diag']= (1,) + st['path']['diag'] + (v_plan, on_path[1])
+        else:
+            st['diag']= (0,)
+    elif 'path' in st:
+        st['path']['G']= None   # not following now: next time the line starts at the car
+        st['diag']= (0,)
     if edge_s > 0:
         # Toward the centre: trackPos > 0 (left) -> steer right (< 0).
         steer-= math.copysign(P['edge_steer_gain']*edge_s, tpos)
@@ -1731,6 +2210,11 @@ def drive_example(c, params=None):
         slip= ((wsv[2] + wsv[3]) / 2 * rr - v_ms) / v_ms
         if slip > P['tcs_slip']:
             accel*= clip(1 - P['tcs_gain']*(slip - P['tcs_slip']), 0, 1)
+    if on_path is not None and accel > 0 and P['path_exit'] > 0:
+        # Spec 0027: friction ellipse on the throttle - the lateral grip used on the
+        # planned curve (r = v^2*|kp| / path_alat()) leaves sqrt(1 - r^2) for traction.
+        r_lat= min(1.0, v_ms*v_ms*abs(on_path[1]) / max(path_alat(P, v_ms, 1.0), 1e-6))
+        accel*= clip(1 - P['path_exit']*(1 - math.sqrt(1 - r_lat*r_lat)), 0, 1)
     # Slip control (spec 0023): the car slides sideways (body slip angle beta
     # over slip_beta) -> less throttle and less brake to give the tyres back
     # lateral grip. slip_beta >= 90 never fires.
@@ -1802,7 +2286,7 @@ def main():
             C.respond_to_server()
             # After a server shutdown C.so is None and S.d is stale: skip it.
             if logger is not None and C.so is not None:
-                logger.log(C.S.d, C.R.d)
+                logger.log(C.S.d, C.R.d, C.__dict__.get('_drive_state', {}).get('diag'))
     finally:
         # Runs on normal end, server shutdown and Ctrl+C alike.
         if logger is not None:
