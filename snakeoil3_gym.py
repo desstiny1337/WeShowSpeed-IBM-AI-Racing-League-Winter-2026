@@ -247,12 +247,14 @@ DEFAULT_PARAMS= {
     'path_on': 1.0,             # > 0.5 -> line + path tracking on (only with map_on > 0.5).
     'path_margin': 3.169509047880674,         # m, the line keeps this far from each track edge (car centre).
     'path_a0': 6.512009556275197,             # m/s^2, lateral grip at zero speed (measured 8 + 0.014*v^2).
-    'path_a2': 0.018488878920144534,           # 1/m, lateral grip growth with v^2 (downforce).
+    'path_a2': 0.018488878920144534,           # 1/m, lateral grip growth with v^2 (downforce); corners gentler than
+                                # |kappa| = path_grip*path_a2 are limited only by path_amax (R > 76 m at run16 values).
     'path_amax': 47.08793855775807,          # m/s^2, cap of the lateral grip (no data above 160 km/h).
-    'path_grip': 0.7132205567611901,          # multiplier of the lateral grip model (safety / CMA-ES knob).
-    'path_b0': 29.397109571694365,            # m/s^2, braking deceleration at zero speed.
+    'path_grip': 0.7132205567611901,          # multiplier of the lateral grip model (safety / CMA-ES knob, search 0.5-1.5).
+    'path_b0': 29.397109571694365,            # m/s^2, braking deceleration at zero speed (search 6-40).
     'path_b2': 0.007961293307493792,           # 1/m, braking deceleration growth with v^2.
-    'path_bmax': 20.240144738600907,          # m/s^2, cap of the braking deceleration.
+    'path_bmax': 20.240144738600907,          # m/s^2, cap of the braking deceleration (search 10-60; with
+                                # path_b0 > path_bmax, as in run16, the plan brakes at a constant path_bmax).
     'path_ellipse': 0.5994344483234427,        # 0..1, braking in a corner uses 1 - e + e*sqrt(1 - (a_lat/a_max)^2) of b(v).
     'path_acc0': 0.0,           # m/s^2, forward (traction) pass: a = min(path_acc0, path_power/v) - drag;
                                 # <= 0 -> no forward pass (the target is a limit, the car accelerates anyway).
@@ -266,12 +268,41 @@ DEFAULT_PARAMS= {
                                 # (times v^2*k / a(v), clipped to +-1.5): tyre slip angle.
     'path_err_max': 7.990152555152606,        # m, the tracked lateral error is capped at this: a larger offset of the
                                 # car from the line becomes a line offset that fades over path_blend
-                                # (a small cap hides the error from the steering: 1 m lost the car in TORCS).
+                                # (a small cap hides the error from the steering: 1 m lost the car in TORCS;
+                                # search 0.5-12).
     'path_blend': 48.82144475824907,         # m, distance over which an offset to the line fades (e^-1): joining
                                 # the line on lap 2, after a slide, when a new plan replaces the old one.
     'path_exit': 0.40225095647901127,           # throttle *= 1 - path_exit*(1 - sqrt(1 - r^2)) on the line, r = lateral
                                 # grip used on the planned curve (friction ellipse; 0 = off: in TORCS it
                                 # left the car coasting through long corners).
+    # -- Path tracking v2 (spec 0029, only while following the planned line). The
+    #    defaults are neutral (the driver is exactly run16). e = lateral error to the
+    #    commanded line (m, > 0 = car left of it), he = heading error (rad, > 0 = car
+    #    points left of it), v in m/s. --
+    # Steering feedback (Stanley-like, on top of the pure pursuit, whose own pull-back
+    # is weak: ~2*e/Ld^2, 0.7 deg of wheel for 2 m at Ld 30 m):
+    # wheel angle -= atan(path_fb_e*e / (v + PATH_FB_V0)) + path_fb_h*he. 0 -> off.
+    'path_fb_e': 0.0,           # 1/s, lateral error gain (Stanley k).
+    'path_fb_h': 0.0,           # heading error gain (wheel rad per rad).
+    'path_steer_max': 0.0,      # rad, wheel angle kept within this of the angle of the planned curvature at
+                                # the car (atan(wheelbase*k) + path_us*v^2*k): no lock past the tyre peak. <= 0 -> off.
+    # Error speed limiter: ep = e + v*sin(he)*path_err_t (predicted error), times
+    # path_err_in if it is to the inside of the planned curve; |ep| > path_err_slow ->
+    # target <= max(SLIP_MIN_SPEED, speedX - path_err_drop*(|ep| - path_err_slow)).
+    # path_err_drop <= 0 -> off.
+    'path_err_slow': 2.0,       # m, error above which the car slows down.
+    'path_err_drop': 0.0,       # km/h below the current speed per m of error over path_err_slow.
+    'path_err_t': 0.0,          # s, the error is predicted this far ahead from the heading error.
+    'path_err_in': 1.0,         # weight of an error to the inside of the planned curve (0 = only outside counts).
+    # Braking toward slow corners of the plan: the reactive floor of the target
+    # (reactive - map_below) let the car reach hairpins 20-37 km/h above the plan.
+    'path_brake_t': 0.0,        # s, the plan speed is also read v*this ahead (min of both: brakes earlier,
+                                # does not accelerate earlier); also the reaction time of the check below.
+    'path_chk_b': 0.0,          # m/s^2, brake check: for every plan bin ahead within the braking distance
+                                # (d m ahead, speed v_c) target <= sqrt((v_c + path_chk_margin)^2 +
+                                # 2*path_chk_b*max(0, d - v*path_brake_t)), applied after the reactive
+                                # floor (it overrides it; d = 0 -> plan + margin here). <= 0 -> off.
+    'path_chk_margin': 0.0,     # km/h, the car may be this much faster than the plan at any point.
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -341,6 +372,11 @@ PATH_STEER_LOCK= math.radians(21.0)  # rad, car1-ow1 front wheel angle at steer 
 PATH_DRAG= 0.0003          # 1/m, aero drag / mass (Cx 0.32) in the forward pass: a_drag = this * v^2.
 PATH_ELLIPSE_MIN= 0.1      # braking left at the lateral limit (fraction of b(v)) whatever path_ellipse.
 PATH_MIN_SPEED= 10.0       # km/h, below this the reactive steering is used.
+
+# == Path tracking v2 (spec 0029) ==
+PATH_FB_V0= 5.0            # m/s added to the speed in the Stanley term (finite gain when slow).
+PATH_IN_KMIN= 0.002        # 1/m, planned curvature below this (R > 500 m) has no inside / outside.
+PATH_CHK_AHEAD= 400.0      # m, plan bins farther ahead than this are not checked (> braking from 300 km/h).
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
     it. Raises ValueError on unreadable file, unknown keys or non-numbers.'''
@@ -853,7 +889,8 @@ class TelemetryLogger():
     # Spec 0027: path tracking diagnostics, empty unless the driver follows a planned line
     # (path_active 0 = a line exists but the reactive steering is used this step).
     PATH_COLUMNS= ['path_active', 'path_line_pos', 'path_err', 'path_head_err', 'path_ld',
-                   'path_v_plan', 'path_kappa']
+                   'path_v_plan', 'path_kappa',
+                   'path_v_target']  # spec 0029: final target speed (km/h)
     columns= columns + PATH_COLUMNS
 
     def __init__(self, path):
@@ -1665,6 +1702,31 @@ def map_plan_job(M, P, width):
         plan= dict(plan, v=[x*3.6 for x in v], bind=bind, line=line, path=path)
     return plan
 
+def path_check_speed(P, plan, dfs, speed):
+    '''Spec 0029: highest speed (km/h) from which the car still brakes down to
+    the planned speed + path_chk_margin at every bin ahead (d m ahead, planned
+    v_c) with path_chk_b after a reaction distance r = v*path_brake_t:
+    min over d of sqrt((v_c + path_chk_margin)^2 + 2*path_chk_b*max(0, d - r)).
+    Bins up to the braking distance from the current speed (+ r, at most
+    PATH_CHK_AHEAD) are checked; d = 0 gives the plan here + margin.'''
+    vk, N, binw, L= plan['v'], plan['n'], plan['binw'], plan['len']
+    v= max(0.0, speed) / 3.6
+    b= P['path_chk_b']
+    react= v*max(0.0, P['path_brake_t'])
+    margin= P['path_chk_margin'] / 3.6
+    ahead= min(PATH_CHK_AHEAD, react + v*v / (2.0*b) + binw)
+    s= dfs % L
+    b0= min(N - 1, int(s // binw))
+    best= None
+    for j in range(int(ahead // binw) + 2):
+        q= (b0 + j) % N
+        d= max(0.0, (q*binw + 0.5*binw - s) % L if j else 0.0)
+        vc= max(0.0, vk[q] / 3.6 + margin)
+        x= vc*vc + 2.0*b*max(0.0, d - react)
+        if best is None or x < best:
+            best= x
+    return math.sqrt(best)*3.6
+
 def path_plan_gen(ks, N, binw, L, last, width, P, f_of):
     '''Spec 0027 (generator: yields about every PATH_WORK_STEP units of work, so
     one step never carries the whole plan): line and speed profile from the map.
@@ -1890,11 +1952,24 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed):
         # same angle at the limit at any speed): + path_slip * v^2*k / a(v), |share| <= 1.5.
         delta+= P['path_slip']*clip(v*v*k / max(path_alat(P, v, 1.0), 1e-6), -1.5, 1.5)
     j, t, _= path_at(G, dfs)
-    # For the --log diagnostics: command line (trackPos), lateral error (m, > 0 = car left
-    # of it), heading error (rad, > 0 = car points left of it), look-ahead (m).
+    # Lateral error to the commanded line (m, > 0 = car left of it), heading error
+    # (rad, > 0 = car points left of it): --log diagnostics and spec 0029 feedback.
     he= (phi - th0 - math.atan(dn0) + math.pi) % (2*math.pi) - math.pi
+    if P['path_fb_e'] != 0.0:
+        # Spec 0029: Stanley-like pull back to the line (car left of it -> steer right).
+        delta-= math.atan(P['path_fb_e']*(y - n0) / (v + PATH_FB_V0))
+    if P['path_fb_h'] != 0.0:
+        delta-= P['path_fb_h']*he
+    kc= kp[j] + t*(kp[(j + 1) % nn] - kp[j])
+    if P['path_steer_max'] > 0:
+        # Spec 0029: past the tyre's peak slip angle more lock only loses grip (TORCS logs:
+        # 18 deg of wheel for a curve that needs 3, car pushed 6 m wide) -> keep the wheel
+        # within path_steer_max of the angle of the planned curvature here.
+        d0= math.atan(PATH_WHEELBASE*kc) + P['path_us']*v*v*kc
+        delta= clip(delta, d0 - P['path_steer_max'], d0 + P['path_steer_max'])
+    # --log: command line (trackPos), lateral error, heading error, look-ahead (m).
     ps['diag']= (n0 / hw, y - n0, he, ld)
-    return delta / PATH_STEER_LOCK, kp[j] + t*(kp[(j + 1) % nn] - kp[j])
+    return delta / PATH_STEER_LOCK, kc
 
 def map_interp(plan, arr, s):
     '''Value of per-bin list `arr` at distFromStart s (m), linear between bin
@@ -2130,11 +2205,20 @@ def drive_example(c, params=None):
         # Spec 0026: the planned speed replaces the reactive target, but may
         # exceed it by at most map_margin (something unexpected in view).
         v_plan= map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead'])
+        if plan['path'] is not None and P['path_brake_t'] > 0:
+            # Spec 0029: also the plan v*path_brake_t ahead (brake earlier, not accelerate earlier).
+            v_plan= min(v_plan, map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead']
+                                           + max(0.0, speed) / 3.6*P['path_brake_t']))
         v_target= clip(v_plan, v_target - P['map_below'], v_target + P['map_margin'])
         # A corner seen now that is tighter than the map says: brake for it.
         v_live= map_live_speed(st, P, plan, S.get('distFromStart', 0.0))
         if v_live is not None:
             v_target= min(v_target, v_live)
+        if plan['path'] is not None and P['path_chk_b'] > 0:
+            # Spec 0029: brake in time for the slow points of the plan (overrides the reactive floor).
+            v_chk= path_check_speed(P, plan, S.get('distFromStart', 0.0), speed)
+            if v_chk is not None:
+                v_target= min(v_target, v_chk)
     if learning:
         # Spec 0020: respect the speed caps learned on earlier laps.
         v_learn= learn_speed(st, P, S.get('distFromStart', 0.0))
@@ -2191,6 +2275,17 @@ def drive_example(c, params=None):
             and abs(steer) > P['steer_sat']):
         v_target= min(v_target, max(SLIP_MIN_SPEED,
                                     speed - P['steer_sat_drop']*(abs(steer) - P['steer_sat'])))
+    if on_path is not None and P['path_err_drop'] > 0 and speed > SLIP_MIN_SPEED:
+        # Spec 0029: the car is losing the line -> slow down before the steer saturates.
+        _, e_lat, e_head, _= st['path']['diag']
+        ep= e_lat + speed / 3.6*math.sin(e_head)*P['path_err_t']
+        if abs(on_path[1]) >= PATH_IN_KMIN and ep*on_path[1] > 0:
+            ep*= P['path_err_in']   # inside of the planned curve (left of the line in a left turn)
+        over= abs(ep) - P['path_err_slow']
+        if over > 0:
+            v_target= min(v_target, max(SLIP_MIN_SPEED, speed - P['path_err_drop']*over))
+    if on_path is not None and st.get('diag') is not None:
+        st['diag']+= (v_target,)   # spec 0029: final target speed in --log
 
     # -- Throttle / brake --
     err= v_target - speed
