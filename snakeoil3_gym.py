@@ -83,10 +83,12 @@ GEAR_LEARN_MIN_STEPS= 10     # Learn a ratio only after this many steps in the s
 GEAR_LEARN_MIN_SPEED= 20.0   # km/h, learn a ratio only above this speed.
 GEAR_LEARN_RATE= 0.2         # Weight of a new sample in the ratio's running average.
 
-# == Driver parameters (spec 0008; values from CMA-ES run7b, spec 0022) ==
+# == Driver parameters (spec 0008; values from CMA-ES run16, spec 0028) ==
 # Every tunable number of drive_example() lives here. Override any subset with
-# --params <file.json>. params/run7b_best.json = these values (run4_best.json and
-# run3_best.json = previous defaults, specs 0018 and 0015); params/default.json =
+# --params <file.json>. params/run16_best.json = these values: the reactive part
+# (lap 1) is run7b (spec 0022), the track map / planned line / path tracking of
+# laps 2+ (specs 0024, 0026, 0027) are on. run7b_best.json, run4_best.json and
+# run3_best.json = previous defaults (specs 0022, 0018, 0015); params/default.json =
 # the hand-tuned spec 0008 baseline (training reference). Units: speeds km/h, distances m.
 DEFAULT_PARAMS= {
     # -- Target speed from the track range finders --
@@ -185,15 +187,16 @@ DEFAULT_PARAMS= {
     #    after the arc for line_exit_len m -> -turn*line_exit, else 0. turn = +1
     #    for a left corner. |target| <= min(line_max, edge_pos - LINE_EDGE_MARGIN),
     #    line_pos moves by at most line_rate per step. line_out = line_in =
-    #    line_exit = 0 -> line_pos = 0 (off, the driver is unchanged). --
-    'line_out': 0.0,            # target |trackPos| on the outside before the corner.
-    'line_in': 0.0,             # target |trackPos| on the inside (apex) in the arc.
-    'line_exit': 0.0,           # target |trackPos| on the outside after the arc.
-    'line_lead': 60.0,          # m, approach phase starts this far before the corner start.
-    'line_exit_len': 50.0,      # m driven after the arc that keep the exit target.
-    'line_rate': 0.02,          # max change of line_pos per step (0.02 -> 1.0 per second).
-    'line_max': 0.8,            # upper clamp of |target|.
-    'line_r_max': 200.0,        # m, only corners tighter than this get a line.
+    #    line_exit = 0 -> line_pos = 0 (off, the driver is unchanged). On since spec 0028
+    #    (also on lap 1; line_lead/rate/max/r_max/exit_len are shared with the map line). --
+    'line_out': 0.20076249821441478,            # target |trackPos| on the outside before the corner.
+    'line_in': 0.03534843427206388,             # target |trackPos| on the inside (apex) in the arc.
+    'line_exit': 0.06793233545543964,           # target |trackPos| on the outside after the arc.
+    'line_lead': 51.51803126515089,          # m, approach phase starts this far before the corner start.
+    'line_exit_len': 46.74494617508325,      # m driven after the arc that keep the exit target.
+    'line_rate': 0.07447260271308219,          # max change of line_pos per step (0.02 -> 1.0 per second).
+    'line_max': 0.9155330036341656,            # upper clamp of |target|.
+    'line_r_max': 522.6635567242786,        # m, only corners tighter than this get a line.
     # -- Track map and planned speed / line (spec 0026). Every step the range
     #    finders give the centre-line curvature kappa (1/m, > 0 = left) a few
     #    metres ahead; it is averaged into bins of distFromStart. From the second
@@ -203,33 +206,33 @@ DEFAULT_PARAMS= {
     #    backward braking pass (braking_speed(), spec 0019) -> v_plan(s). The
     #    target speed becomes v_plan(dfs + map_lead) clipped to
     #    reactive - map_below .. reactive + map_margin (reactive = spec 0008/0020 target).
-    #    map_on <= 0.5 -> off (nothing runs, the driver is unchanged). --
-    'map_on': 0.0,              # > 0.5 -> map + plan on (float so CMA-ES can toggle it).
-    'map_mu': 20.0,             # m/s^2, lateral grip at zero speed in the planned corner speed.
-    'map_aero': 0.0,            # 1/m, grip growth with v^2 (downforce): a_lat = map_mu + map_aero*v^2.
+    #    map_on <= 0.5 -> off (nothing runs, the driver is unchanged). On since spec 0028. --
+    'map_on': 1.0,              # > 0.5 -> map + plan on (float so CMA-ES can toggle it).
+    'map_mu': 32.800991004818556,             # m/s^2, lateral grip at zero speed in the planned corner speed.
+    'map_aero': 0.0020825293912920292,            # 1/m, grip growth with v^2 (downforce): a_lat = map_mu + map_aero*v^2.
     'map_bin': 2.5,             # m, length of one map bin along distFromStart.
-    'map_smooth': 0.0,          # m, moving-average window over the curvature bins (0 = none).
-    'map_peak': 2.5,            # m, corner limit of a bin uses the max |kappa| of the bins within +-this
+    'map_smooth': 6.911519946318482,          # m, moving-average window over the curvature bins (0 = none).
+    'map_peak': 5.892247573200767,            # m, corner limit of a bin uses the max |kappa| of the bins within +-this
                                 # (the samples still blur an arc start / end by a few metres).
-    'map_live_tol': 0.1,        # laps 2+: a curvature sample seen now that is tighter than the plan's
+    'map_live_tol': 0.8439581464137514,        # laps 2+: a curvature sample seen now that is tighter than the plan's
                                 # curvature there by more than this fraction -> brake for it
                                 # (min of plan and live speed); >= MAP_LIVE_OFF -> no live check.
-    'map_lead': 5.0,            # m, the plan is read this far ahead of the car.
-    'map_margin': 40.0,         # km/h, planned target may exceed the reactive target by at most this.
-    'map_below': 300.0,         # km/h, planned target may be below the reactive target by at most this.
+    'map_lead': 1.806990580869046,            # m, the plan is read this far ahead of the car.
+    'map_margin': 92.15783273136974,         # km/h, planned target may exceed the reactive target by at most this.
+    'map_below': 3.0791183465244387,         # km/h, planned target may be below the reactive target by at most this.
     'map_accel': 0.0,           # m/s^2, forward (acceleration) pass of the plan; <= 0 -> no forward pass.
-    'map_learn_up': 0.02,       # per lap, grip factor *= 1 + this where the car was clean at the planned limit.
-    'map_learn_down': 0.08,     # per lap, grip factor *= 1 - this around a slip / edge / damage event.
-    'map_learn_win': 30.0,      # m, bins within +-this of an event get the lower grip factor.
-    'map_slip_beta': 12.0,      # deg, |slip angle beta| above this is an event for the grip factor.
-    'map_edge_pos': 1.0,        # |trackPos| above this is an event for the grip factor.
+    'map_learn_up': 0.04971050282664859,       # per lap, grip factor *= 1 + this where the car was clean at the planned limit.
+    'map_learn_down': 0.036261840997403295,     # per lap, grip factor *= 1 - this around a slip / edge / damage event.
+    'map_learn_win': 5.575424786243383,      # m, bins within +-this of an event get the lower grip factor.
+    'map_slip_beta': 18.57957647805421,      # deg, |slip angle beta| above this is an event for the grip factor.
+    'map_edge_pos': 0.9414825969281106,        # |trackPos| above this is an event for the grip factor.
     # Racing line from the map: corners = runs of bins with |kappa| > 1/line_r_max;
     # line_lead m before -> -turn*map_line_out, turn-in -> apex (max |kappa|) ->
     # +turn*map_line_in, arc end -> -turn*map_line_exit for line_exit_len m.
     # Clamp/rate as in spec 0024 (line_max, edge_pos, line_rate). All 0 -> no map line.
-    'map_line_out': 0.0,        # target |trackPos| on the outside before turn-in.
-    'map_line_in': 0.0,         # target |trackPos| on the inside at the apex.
-    'map_line_exit': 0.0,       # target |trackPos| on the outside after the arc.
+    'map_line_out': 0.23719388251184892,        # target |trackPos| on the outside before turn-in.
+    'map_line_in': 0.2900352349811154,         # target |trackPos| on the inside at the apex.
+    'map_line_exit': -0.06877287152224823,       # target |trackPos| on the outside after the arc.
     # -- Planned line + path tracking (spec 0027, needs map_on). With a plan
     #    (laps 2+) a minimum-curvature line is fitted inside the mapped track
     #    (path_line()), its speed profile comes from a speed-dependent grip model
@@ -240,33 +243,33 @@ DEFAULT_PARAMS= {
     #    track / no plan -> the reactive steering of spec 0008/0026.
     #    path_on <= 0.5 -> off (nothing runs, the driver is unchanged). Values of
     #    path_margin/grip/ldt/us/err_max/exit: tuned in TORCS (spec 0027, PERUN quick runs),
-    #    best with map_margin 10 and map_below 5. --
-    'path_on': 0.0,             # > 0.5 -> line + path tracking on (only with map_on > 0.5).
-    'path_margin': 2.0,         # m, the line keeps this far from each track edge (car centre).
-    'path_a0': 8.0,             # m/s^2, lateral grip at zero speed (measured 8 + 0.014*v^2).
-    'path_a2': 0.014,           # 1/m, lateral grip growth with v^2 (downforce).
-    'path_amax': 40.0,          # m/s^2, cap of the lateral grip (no data above 160 km/h).
-    'path_grip': 0.85,          # multiplier of the lateral grip model (safety / CMA-ES knob).
-    'path_b0': 14.0,            # m/s^2, braking deceleration at zero speed.
-    'path_b2': 0.005,           # 1/m, braking deceleration growth with v^2.
-    'path_bmax': 40.0,          # m/s^2, cap of the braking deceleration.
-    'path_ellipse': 0.5,        # 0..1, braking in a corner uses 1 - e + e*sqrt(1 - (a_lat/a_max)^2) of b(v).
+    #    best with map_margin 10 and map_below 5. On since spec 0028 (values from run16). --
+    'path_on': 1.0,             # > 0.5 -> line + path tracking on (only with map_on > 0.5).
+    'path_margin': 3.169509047880674,         # m, the line keeps this far from each track edge (car centre).
+    'path_a0': 6.512009556275197,             # m/s^2, lateral grip at zero speed (measured 8 + 0.014*v^2).
+    'path_a2': 0.018488878920144534,           # 1/m, lateral grip growth with v^2 (downforce).
+    'path_amax': 47.08793855775807,          # m/s^2, cap of the lateral grip (no data above 160 km/h).
+    'path_grip': 0.7132205567611901,          # multiplier of the lateral grip model (safety / CMA-ES knob).
+    'path_b0': 29.397109571694365,            # m/s^2, braking deceleration at zero speed.
+    'path_b2': 0.007961293307493792,           # 1/m, braking deceleration growth with v^2.
+    'path_bmax': 20.240144738600907,          # m/s^2, cap of the braking deceleration.
+    'path_ellipse': 0.5994344483234427,        # 0..1, braking in a corner uses 1 - e + e*sqrt(1 - (a_lat/a_max)^2) of b(v).
     'path_acc0': 0.0,           # m/s^2, forward (traction) pass: a = min(path_acc0, path_power/v) - drag;
                                 # <= 0 -> no forward pass (the target is a limit, the car accelerates anyway).
     'path_power': 400.0,        # W/kg (m^2/s^3), power / mass of the traction model.
-    'path_ld0': 6.0,            # m, pure-pursuit look-ahead at zero speed.
-    'path_ldt': 0.4,            # s, look-ahead grows by this times the speed (m/s).
-    'path_ff': 1.0,             # weight of the planned-curvature feed-forward (0 = plain pure pursuit).
-    'path_ff_t': 0.1,           # s, the feed-forward curvature is read this far ahead (speed * this).
-    'path_us': 0.002,           # rad per m/s^2 of lateral acceleration added to the wheel angle (understeer).
-    'path_slip': 0.0,           # rad added to the wheel angle at the lateral grip limit of the model
+    'path_ld0': 10.417661883060244,            # m, pure-pursuit look-ahead at zero speed.
+    'path_ldt': 0.34350464679525566,            # s, look-ahead grows by this times the speed (m/s).
+    'path_ff': 0.7658458112693627,             # weight of the planned-curvature feed-forward (0 = plain pure pursuit).
+    'path_ff_t': 0.1634802247849303,           # s, the feed-forward curvature is read this far ahead (speed * this).
+    'path_us': 0.002865420667668305,           # rad per m/s^2 of lateral acceleration added to the wheel angle (understeer).
+    'path_slip': 0.0640811647037148,           # rad added to the wheel angle at the lateral grip limit of the model
                                 # (times v^2*k / a(v), clipped to +-1.5): tyre slip angle.
-    'path_err_max': 5.0,        # m, the tracked lateral error is capped at this: a larger offset of the
+    'path_err_max': 7.990152555152606,        # m, the tracked lateral error is capped at this: a larger offset of the
                                 # car from the line becomes a line offset that fades over path_blend
                                 # (a small cap hides the error from the steering: 1 m lost the car in TORCS).
-    'path_blend': 80.0,         # m, distance over which an offset to the line fades (e^-1): joining
+    'path_blend': 48.82144475824907,         # m, distance over which an offset to the line fades (e^-1): joining
                                 # the line on lap 2, after a slide, when a new plan replaces the old one.
-    'path_exit': 0.0,           # throttle *= 1 - path_exit*(1 - sqrt(1 - r^2)) on the line, r = lateral
+    'path_exit': 0.40225095647901127,           # throttle *= 1 - path_exit*(1 - sqrt(1 - r^2)) on the line, r = lateral
                                 # grip used on the planned curve (friction ellipse; 0 = off: in TORCS it
                                 # left the car coasting through long corners).
 }
