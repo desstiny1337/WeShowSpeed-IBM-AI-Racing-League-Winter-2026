@@ -6,7 +6,7 @@
 | Автор   | Hlib                              |
 | Дата    | 2026-12-03                        |
 | Файлы   | `snakeoil3_gym.py`, `tools/build_track_maps.py` (новый), `maps/track_maps.json` (новый), `params/search_space.json`, `README.md` |
-| Коммиты | (заполняет git-агент)             |
+| Коммиты | `6bf5b70`                         |
 
 ## Запрос / мотивация
 Бенчмарк 2026-12-03 (15 трасс × 3 круга, car1-ow1): встроенный бот inferno 3262.0 с против run16
