@@ -1,5 +1,5 @@
 {
-    "_comment": "CMA-ES search space for train_cma.py (spec 0010, bounds widened in 0011, damage avoidance params added in 0019, per-corner speed and learning over laps in 0020, lateral grip in 0023, racing line in 0024, track map and plan in 0026, planned line and path tracking in 0027, path tracking v2 and wider path_grip/b0/bmax/err_max in 0029):{param: [low, high]}. Keys starting with _ are ignored. Params not listed are fixed from --base.",
+    "_comment": "CMA-ES search space for train_cma.py (spec 0010, bounds widened in 0011, damage avoidance params added in 0019, per-corner speed and learning over laps in 0020, lateral grip in 0023, racing line in 0024, track map and plan in 0026, planned line and path tracking in 0027, path tracking v2 and wider path_grip/b0/bmax/err_max in 0029, track map database in 0030):{param: [low, high]}. Keys starting with _ are ignored. Params not listed are fixed from --base.",
     "v_corner": [40.0, 160.0],
     "decel": [6.0, 30.0],
     "dist_margin": [0.0, 40.0],
@@ -93,5 +93,9 @@
     "path_err_in": [0.0, 1.0],
     "path_brake_t": [0.0, 0.6],
     "path_chk_b": [-5.0, 30.0],
-    "path_chk_margin": [0.0, 40.0]
+    "path_chk_margin": [0.0, 40.0],
+    "map_db": [0.0, 2.0],
+    "map_db_dist": [50.0, 400.0],
+    "map_db_tol": [0.01, 0.03],
+    "map_db_grip": [0.7, 1.3]
 }

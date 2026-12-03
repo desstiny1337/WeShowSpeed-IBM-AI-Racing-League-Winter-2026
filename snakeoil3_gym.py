@@ -61,6 +61,7 @@ import time
 import csv
 import json
 import math
+import bisect
 PI= 3.14159265359
 
 data_size = 2**17
@@ -303,6 +304,24 @@ DEFAULT_PARAMS= {
                                 # 2*path_chk_b*max(0, d - v*path_brake_t)), applied after the reactive
                                 # floor (it overrides it; d = 0 -> plan + margin here). <= 0 -> off.
     'path_chk_margin': 0.0,     # km/h, the car may be this much faster than the plan at any point.
+    # -- Track map database (spec 0030, needs map_on). maps/track_maps.json (next to
+    #    this file, built by tools/build_track_maps.py from the TORCS track files) holds
+    #    the centre-line curvature of every TORCS track. On lap 1 the curvature samples
+    #    of the range finders (map_add()) are compared with every track of the file at
+    #    the same distFromStart (and the lap length at the start line must match); once
+    #    one track fits clearly better, the plan (speed + line, specs 0026/0027) is made
+    #    from its exact map, so it is used from lap 1 instead of lap 2. The fit keeps
+    #    being checked; a mismatch drops the database plan (the driver is as before).
+    #    map_db <= 0.5 -> off (nothing runs, the driver is unchanged). --
+    'map_db': 0.0,              # > 0.5 -> recognise the track; > 1.5 -> plan from the database on every lap
+                                # (else lap 1 only: laps 2+ use the driver's own map, the database
+                                # plan only if the own map gives no plan).
+    'map_db_dist': 150.0,       # m driven after the start line before the track is decided.
+    'map_db_tol': 0.02,         # rad, RMS heading error of a sample (curvature * span) that still counts as
+                                # a fit; MAPDB_FAIL_K times this over a MAPDB_WIN m window -> mismatch.
+    'map_db_grip': 1.0,         # grip factor of plans from the database map (times the learned factor f):
+                                # the exact map has sharper short arcs than the own map the plan
+                                # parameters were tuned on, < 1 slows its corners down.
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -377,6 +396,26 @@ PATH_MIN_SPEED= 10.0       # km/h, below this the reactive steering is used.
 PATH_FB_V0= 5.0            # m/s added to the speed in the Stanley term (finite gain when slow).
 PATH_IN_KMIN= 0.002        # 1/m, planned curvature below this (R > 500 m) has no inside / outside.
 PATH_CHK_AHEAD= 400.0      # m, plan bins farther ahead than this are not checked (> braking from 300 km/h).
+
+# == Track map database (spec 0030, used only when map_on and map_db > 0.5) ==
+MAPDB_FILE= os.path.join(os.path.dirname(os.path.abspath(__file__)), 'maps', 'track_maps.json')
+MAPDB_LEN_TOL= 3.0         # m, lap length at the start line (largest distFromStart) must be within this of
+                           # the candidate's length; before the line distFromStart <= length + this.
+MAPDB_SPAN_MIN= 5.0        # m, shorter curvature samples are not scored (heading of short chords is noise).
+MAPDB_RES_CLIP= 0.1        # rad, |heading error| of one sample is clipped to this (a bad ray costs little).
+MAPDB_MIN_N= 100           # int, samples needed before a candidate can be chosen or a window judged.
+MAPDB_RATIO= 2.0           # the best candidate's RMS must be below the second best's / this.
+MAPDB_TURN_MIN= 0.5        # rad, the best candidate must have turned this much (sum of |heading change|)
+                           # from the start line to the car before it is taken: on straights every map fits.
+MAPDB_TURN_GIVEUP= 2.0     # rad turned by the best candidate without a clear winner -> give up.
+MAPDB_WIN= 200.0           # m of distRaced per window of the running fit check after recognition.
+MAPDB_FAIL_K= 2.0          # window RMS > this * map_db_tol -> the database map does not fit: dropped.
+MAPDB_NO_PLAN= ('dirt/',)  # recognised but no database plan: loose surface (friction 0.75-0.9 against
+                           # 1.0-1.25 on road tracks), the plan's grip model is for asphalt.
+MAPDB_LEN_MAX= 10000.0     # m, no database plan on longer tracks (spring 22 km: the spec 0026 part of
+                           # the plan, map_plan(), takes ~25 ms in one step -> server timeouts).
+MAPDB= None                # database loaded by mapdb_load() (dict name -> track), {} = none.
+
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
     it. Raises ValueError on unreadable file, unknown keys or non-numbers.'''
@@ -892,6 +931,11 @@ class TelemetryLogger():
                    'path_v_plan', 'path_kappa',
                    'path_v_target']  # spec 0029: final target speed (km/h)
     columns= columns + PATH_COLUMNS
+    # Spec 0030: track map database (state -1 off / 0 search / 1 build / 2 on, recognised
+    # track, RMS heading error of the samples, candidates left; empty when map_db is off)
+    # and the time spent in drive_example() this step (ms).
+    MAPDB_COLUMNS= ['mapdb_state', 'mapdb_track', 'mapdb_rms', 'mapdb_cands', 'drive_ms']
+    columns= columns + MAPDB_COLUMNS
 
     def __init__(self, path):
         self.path= path
@@ -916,9 +960,10 @@ class TelemetryLogger():
         self.laps= []               # Completed lap times, s.
         self.params_note= None      # Optional one-line driver params description.
 
-    def log(self, S, R, diag=None):
+    def log(self, S, R, diag=None, extra=None):
         '''S = server state dict (c.S.d), R = driver action dict (c.R.d),
-        diag = spec 0027 path diagnostics tuple (PATH_COLUMNS order, may be shorter) or None.'''
+        diag = spec 0027 path diagnostics tuple (PATH_COLUMNS order, may be shorter) or None,
+        extra = spec 0030 tuple (MAPDB_COLUMNS order, may be shorter) or None.'''
         self.steps+= 1
         track= S.get('track')
         if type(track) is list and len(track) > LOG_TRACK_AHEAD_IDX:
@@ -945,7 +990,9 @@ class TelemetryLogger():
                          R.get('brake', ''), R.get('gear', ''),
                          S.get('z', ''), S.get('speedZ', '')] + rays
                         + [('%.4g' % x if isinstance(x, float) else x) for x in (diag or ())]
-                        + [''] * (len(self.PATH_COLUMNS) - len(diag or ())))
+                        + [''] * (len(self.PATH_COLUMNS) - len(diag or ()))
+                        + [('%.4g' % x if isinstance(x, float) else x) for x in (extra or ())]
+                        + [''] * (len(self.MAPDB_COLUMNS) - len(extra or ())))
         if self.steps % LOG_FLUSH_EVERY == 0:
             self.f.flush()
         # -- Summary bookkeeping --
@@ -2000,16 +2047,22 @@ def map_observe(st, P, S, reversing):
        map_learn_win (a set: one lowering per bin and lap).
     3. Mapping (map_add()) on track, not reversing, speedX > MAP_MIN_SPEED,
        |angle| < MAP_MAX_ANGLE; with a plan and the live check on, this step's
-       samples are kept in M['live'] (empty list otherwise) for map_live_speed().'''
+       samples are kept in M['live'] (empty list otherwise) for map_live_speed().
+    4. Spec 0030, map_db > 0.5: track recognition / fit check (mapdb_observe());
+       the plan at a line crossing is made from mapdb_source(), and a plan from the
+       database stands in when the own map gives none.'''
     M= st.get('map')
     if M is None:
         M= st['map']= {'acc': {}, 'track_len': 0.0, 'dfs_max': 0.0, 'dfs_prev': None,
                        'plan': None, 'f': {}, 'bad': set(), 'ratio': {}, 'dmg_prev': None,
                        'live': []}
     M['live']= []
+    db_on= P['map_db'] > 0.5     # spec 0030: track map database
+    lap_len= None                # spec 0030: largest distFromStart before a line crossing this step
     dfs= S.get('distFromStart', 0.0)
     prev= M['dfs_prev']
     if prev is not None and prev > LEARN_WRAP_MIN_DIST and prev - dfs > 0.5*prev:
+        lap_len= M['dfs_max']
         M['track_len']= max(M['track_len'], M['dfs_max'])
         M['dfs_max']= 0.0
         plan= M['plan']
@@ -2018,18 +2071,23 @@ def map_observe(st, P, S, reversing):
             for b in M['bad']:
                 f[b]= max(MAP_F_MIN, f.get(b, 1.0)*(1.0 - P['map_learn_down']))
             if P['map_learn_up'] > 0:
+                nb= len(plan['bind'])   # spec 0030: a plan of another source may have one bin less
                 for b, ratio in M['ratio'].items():
-                    if b not in M['bad'] and plan['bind'][b] and ratio >= MAP_AT_LIMIT:
+                    if b < nb and b not in M['bad'] and plan['bind'][b] and ratio >= MAP_AT_LIMIT:
                         f[b]= min(MAP_F_MAX, f.get(b, 1.0)*(1.0 + P['map_learn_up']))
         M['bad']= set()
         M['ratio']= {}
+        src= mapdb_source(st, P, M) if db_on else M   # spec 0030: own map or the database map
+        M['job_db']= src is not M
         if P['path_on'] > 0.5:
             # Spec 0027: the new plan (with the line) is computed a piece per step
             # (map_plan_job()); the old plan stays in use until it is ready.
-            M['job']= map_plan_job(M, P, st.get('track_width', TRACK_WIDTH_DEFAULT))
+            M['job']= map_plan_job(src, P, st.get('track_width', TRACK_WIDTH_DEFAULT))
             M['job_new']= True  # its first piece runs next step (this one updated the factors)
         else:
-            M['plan']= map_plan(M, P)
+            M['plan']= map_plan(src, P)
+            if M['plan'] is not None and M['job_db']:
+                M['plan']['db']= True
     if M.get('job_new'):
         M['job_new']= False
     elif M.get('job') is not None:
@@ -2038,6 +2096,14 @@ def map_observe(st, P, S, reversing):
         except StopIteration as done:
             M['job']= None
             M['plan']= done.value
+            if db_on:
+                # Spec 0030: mark a database plan; no own plan (map not covered) -> keep the
+                # database plan if the track is recognised and still fits.
+                D= st.get('mapdb')
+                if M['plan'] is not None and M.get('job_db'):
+                    M['plan']['db']= True
+                elif M['plan'] is None and D is not None and D['state'] == 'on':
+                    M['plan']= D['plan']
     M['dfs_max']= max(M['dfs_max'], dfs)
     M['dfs_prev']= dfs
     speed= S['speedX']
@@ -2062,11 +2128,18 @@ def map_observe(st, P, S, reversing):
             k= int(math.ceil(max(0.0, P['map_learn_win']) / binw))
             for j in range(-k, k + 1):
                 M['bad'].add((b + j) % N)
+    samples= None
     if (not reversing and speed > MAP_MIN_SPEED and abs(tpos) < 1.0
             and abs(angle) < MAP_MAX_ANGLE):
         live= M['live'] if plan is not None and P['map_live_tol'] < MAP_LIVE_OFF else None
+        if db_on and live is None and st.get('mapdb', {}).get('state') != 'off':
+            samples= []         # spec 0030: the samples are needed for the recognition / fit check
         map_add(M, max(1.0, P['map_bin']), dfs, S['track'], angle, tpos,
-                st.get('track_width', TRACK_WIDTH_DEFAULT), live)
+                st.get('track_width', TRACK_WIDTH_DEFAULT), live if live is not None else samples)
+        if live is not None:
+            samples= live
+    if db_on:
+        mapdb_observe(st, P, M, S, samples, lap_len)
 
 def map_live_speed(st, P, plan, dfs):
     '''Spec 0026: live cross-check of the plan (laps 2+). Each curvature sample
@@ -2131,6 +2204,244 @@ def map_line_pos(st, P, plan, dfs):
     rate= max(0.0, P['line_rate'])
     L['pos']+= clip(target - L['pos'], -rate, rate)
     return L['pos']
+
+def mapdb_load(path=None):
+    '''Spec 0030: read the track map database (default MAPDB_FILE, next to this
+    module) into the module global MAPDB and return it as {name: {'len': lap length m,
+    'width': m, 'turn': heading change over a lap (rad), 's': piece starts (m), 'h':
+    heading at the piece starts (rad, 0 at the start line), 'ha': sum of |heading
+    change| up to the piece starts (rad), 'k': piece curvature (1/m)}}.
+    A missing or unreadable file gives {} (the driver then works as without it).'''
+    global MAPDB
+    db= {}
+    try:
+        with open(path or MAPDB_FILE, encoding='utf-8') as f:
+            data= json.load(f)
+        for name, t in data['tracks'].items():
+            s, h, ha, k= [], [], [], []
+            a= th= tha= 0.0
+            for l, kap in t['segs']:
+                s.append(a)
+                h.append(th)
+                ha.append(tha)
+                k.append(float(kap))
+                a+= float(l)
+                th+= float(l)*float(kap)
+                tha+= float(l)*abs(float(kap))
+            L= float(t['len'])
+            if L > 0 and s:
+                db[name]= {'len': L, 'width': float(t['width']), 'turn': th, 's': s, 'h': h, 'ha': ha,
+                           'k': k}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        db= {}
+    MAPDB= db
+    return db
+
+def mapdb_heading(t, s):
+    '''Spec 0030: centre-line heading (rad) of database track t at distance s (m,
+    any s >= 0: every whole lap adds t['turn'], so differences never wrap).'''
+    L= t['len']
+    q= math.floor(s / L)
+    r= s - q*L
+    i= max(0, bisect.bisect_right(t['s'], r) - 1)
+    return q*t['turn'] + t['h'][i] + t['k'][i]*(r - t['s'][i])
+
+def mapdb_turned(t, s):
+    '''Spec 0030: sum of |heading change| (rad) of track t from the start line to s
+    (0 <= s <= length): how much of the track's shape the samples could have seen.'''
+    r= clip(s, 0.0, t['len'])
+    i= max(0, bisect.bisect_right(t['s'], r) - 1)
+    return t['ha'][i] + abs(t['k'][i])*(r - t['s'][i])
+
+def mapdb_score(t, dfs, samples):
+    '''Spec 0030: (sum of squared errors, count) of this step's curvature samples
+    (map_add(): mean kappa over [a, b] m ahead of the car at distFromStart dfs)
+    against track t: error = kappa*(b - a) - (heading(dfs + b) - heading(dfs + a)),
+    the heading change over the sample (rad), clipped to +-MAPDB_RES_CLIP; samples
+    shorter than MAPDB_SPAN_MIN are skipped.'''
+    L= t['len']
+    sse= 0.0
+    n= 0
+    for a, b, kappa in samples:
+        span= b - a
+        if span < MAPDB_SPAN_MIN:
+            continue
+        sa= (dfs + a) % L
+        r= kappa*span - (mapdb_heading(t, sa + span) - mapdb_heading(t, sa))
+        if r > MAPDB_RES_CLIP:
+            r= MAPDB_RES_CLIP
+        elif r < -MAPDB_RES_CLIP:
+            r= -MAPDB_RES_CLIP
+        sse+= r*r
+        n+= 1
+    return sse, n
+
+def mapdb_plan_job(D, t, P, M):
+    '''Spec 0030 (generator, one next() per step): the map of database track t in
+    the form of the driver's own map (map bins of map_bin m, mean curvature of the
+    exact centre line, one sample each; grip factors from mapdb_map()),
+    PATH_CHUNK bins per step, kept in D['M'], then its plan exactly as on laps 2+
+    (map_plan_job() with the track's width, or map_plan() without path_on).
+    Returns the plan or None.'''
+    binw= max(1.0, P['map_bin'])
+    L= t['len']
+    N= int(math.ceil(L / binw))
+    acc= {}
+    for b in range(N):
+        if b % PATH_CHUNK == PATH_CHUNK - 1:
+            yield
+        a= b*binw
+        e= min(L, a + binw)
+        if e > a:
+            acc[b]= [1.0, (mapdb_heading(t, e) - mapdb_heading(t, a)) / (e - a)]
+    D['M']= {'acc': acc, 'track_len': L, 'n': N}
+    Md= mapdb_map(D, P, M)
+    yield
+    if P['path_on'] > 0.5:
+        plan= yield from map_plan_job(Md, P, t['width'])
+    else:
+        plan= map_plan(Md, P)
+    return plan
+
+def mapdb_map(D, P, M):
+    '''Spec 0030: the database map in the form map_plan() takes: its bins, its
+    length, and the grip factors of the own map M times map_db_grip (M['f'] itself
+    if map_db_grip = 1).'''
+    g= P['map_db_grip']
+    f= M['f']
+    if g != 1.0:
+        f= {b: g*f.get(b, 1.0) for b in range(D['M']['n'])}
+    return {'acc': D['M']['acc'], 'track_len': D['M']['track_len'], 'f': f}
+
+def mapdb_drop(st, P, M, D, why):
+    '''Spec 0030: stop using the database (state 'off'). If the plan in use came
+    from it, it is removed (reactive driving, as on lap 1 without the database) and
+    a plan from the own map is started (None until the own map covers a lap).'''
+    D['state']= 'off'
+    D['why']= why
+    D['job']= None
+    if M['plan'] is not None and M['plan'].get('db'):
+        M['plan']= None
+        width= st.get('track_width', TRACK_WIDTH_DEFAULT)
+        if P['path_on'] > 0.5:
+            M['job']= map_plan_job(M, P, width)
+            M['job_db']= False
+        else:
+            M['plan']= map_plan(M, P)
+    elif M.get('job_db'):
+        M['job']= None              # a database plan in the making (map_db > 1.5): not wanted now
+        M['job_db']= False
+
+def mapdb_source(st, P, M):
+    '''Spec 0030: the map the plan of the next lap is made from: the database map
+    (map_db > 1.5 and the track is recognised and still fits) or the own map M.'''
+    D= st.get('mapdb')
+    if P['map_db'] > 1.5 and D is not None and D['state'] == 'on' and D['M'] is not None:
+        return mapdb_map(D, P, M)
+    return M
+
+def mapdb_observe(st, P, M, S, samples, lap_len):
+    '''Spec 0030: track recognition and fit check of one step (state in
+    st['mapdb'], called by map_observe(); samples = this step's map_add() samples,
+    lap_len = largest distFromStart before a start-line crossing this step, else None).
+    'search': candidates = all database tracks; before the first line crossing a
+      track shorter than distFromStart - MAPDB_LEN_TOL is dropped (the car starts
+      behind the line: distFromStart = length - grid gap), at each crossing every
+      track whose length differs from lap_len by more than MAPDB_LEN_TOL; the
+      samples are scored against every candidate (mapdb_score()). After the
+      crossing, from map_db_dist m on, with >= MAPDB_MIN_N samples and once the
+      best candidate has turned MAPDB_TURN_MIN since the line (mapdb_turned()): it
+      is taken if its RMS <= map_db_tol and the second best's RMS >= MAPDB_RATIO
+      times it (equal maps, e.g. dirt-4 = eroad, never decide); no candidate left
+      or no decision by MAPDB_TURN_GIVEUP turned -> 'off'.
+    'build': track found (MAPDB_NO_PLAN categories, longer than MAPDB_LEN_MAX -> 'off'): track width and
+      length are set from the database, the plan is made a piece per step
+      (mapdb_plan_job(), while the own map has no job running) -> 'on': the plan
+      is used now if there is none (lap 1) or map_db > 1.5.
+    'build' / 'on': the samples keep being scored against the track over windows of
+      MAPDB_WIN m of distRaced; RMS > MAPDB_FAIL_K*map_db_tol -> mapdb_drop().'''
+    D= st.get('mapdb')
+    if D is None:
+        db= MAPDB if MAPDB is not None else mapdb_load()
+        D= st['mapdb']= {'state': 'search' if db else 'off', 'cands': {n: [0.0, 0] for n in db},
+                         'crossed': False, 'track': None, 'rms': None, 'job': None, 'M': None,
+                         'plan': None, 'win': [0.0, 0, 0.0], 'win_max': 0.0,
+                         'why': '' if db else 'no database'}
+    dfs= S.get('distFromStart', 0.0)
+    if D['state'] == 'search':
+        C= D['cands']
+        if lap_len is not None:
+            D['crossed']= True
+            for n in list(C):
+                if abs(MAPDB[n]['len'] - lap_len) > MAPDB_LEN_TOL:
+                    del C[n]
+        elif not D['crossed']:
+            for n in list(C):
+                if dfs > MAPDB[n]['len'] + MAPDB_LEN_TOL:
+                    del C[n]
+        if samples:
+            for n, c in C.items():
+                e, k= mapdb_score(MAPDB[n], dfs, samples)
+                c[0]+= e
+                c[1]+= k
+        if not C:
+            D['state']= 'off'
+            D['why']= 'no track of this length'
+        elif D['crossed'] and dfs >= P['map_db_dist']:
+            ranked= sorted((math.sqrt(c[0] / c[1]), n) for n, c in C.items() if c[1] >= MAPDB_MIN_N)
+            turned= mapdb_turned(MAPDB[ranked[0][1]], dfs) if ranked else 0.0
+            if ranked and turned >= MAPDB_TURN_MIN:
+                rms, best= ranked[0]
+                D['rms']= rms
+                if rms <= P['map_db_tol'] and (len(ranked) < 2 or ranked[1][0] >= MAPDB_RATIO*rms):
+                    D['track']= best
+                    if best.startswith(MAPDB_NO_PLAN):
+                        D['state']= 'off'
+                        D['why']= 'no plan for this category'
+                    elif MAPDB[best]['len'] > MAPDB_LEN_MAX:
+                        D['state']= 'off'
+                        D['why']= 'track too long to plan in time'
+                    else:
+                        t= MAPDB[best]
+                        D['state']= 'build'
+                        st['track_width']= t['width']
+                        M['track_len']= t['len']
+                        D['job']= mapdb_plan_job(D, t, P, M)
+                        D['win']= [0.0, 0, S.get('distRaced', 0.0)]
+            if D['state'] == 'search' and turned >= MAPDB_TURN_GIVEUP:
+                D['state']= 'off'
+                D['why']= 'no clear fit'
+    if D['state'] in ('build', 'on'):
+        W= D['win']
+        if samples:
+            e, k= mapdb_score(MAPDB[D['track']], dfs, samples)
+            W[0]+= e
+            W[1]+= k
+        if S.get('distRaced', 0.0) - W[2] >= MAPDB_WIN and W[1] >= MAPDB_MIN_N:
+            rms= math.sqrt(W[0] / W[1])
+            D['rms']= rms
+            D['win_max']= max(D['win_max'], rms)
+            D['win']= [0.0, 0, S.get('distRaced', 0.0)]
+            if rms > MAPDB_FAIL_K*P['map_db_tol']:
+                mapdb_drop(st, P, M, D, 'map does not fit')
+    if D['state'] == 'build' and M.get('job') is None:
+        try:
+            next(D['job'])
+        except StopIteration as done:
+            D['job']= None
+            plan= done.value
+            if plan is None:
+                D['state']= 'off'
+                D['why']= 'no plan'
+            else:
+                plan['db']= True
+                D['plan']= plan
+                D['state']= 'on'
+                if M['plan'] is None or P['map_db'] > 1.5:
+                    M['plan']= plan
+    # --log: state (-1 off, 0 search, 1 build, 2 on), track, RMS, candidates left.
+    st['mapdb_diag']= ({'off': -1, 'search': 0, 'build': 1, 'on': 2}[D['state']],
+                       D['track'] or '', D['rms'] if D['rms'] is not None else '', len(D['cands']))
 
 def drive_example(c, params=None):
     '''Rule-based driver (spec 0008): target speed from the range finders
@@ -2371,20 +2682,28 @@ def drive_example(c, params=None):
 # ================ MAIN ================
 def main():
     """Run the team driver. Also called by torcs_jm_par.py (official entry point)."""
+    # Spec 0030: read the track map database before connecting (not during the race:
+    # a slow step makes the server time out). Missing file -> {} (driver as before).
+    mapdb_load()
     C= Client() # Port from -p/--port (default 3001); Client(p=3001) overrode -p.
     params_src= C.paramsFile if C.paramsFile else 'defaults'
     print('params (%s): %s' % (params_src, json.dumps(C.params, sort_keys=True)))
+    if C.params['map_on'] > 0.5 and C.params['map_db'] > 0.5:
+        print('track map database: %d tracks (%s)' % (len(MAPDB), MAPDB_FILE))
     logger= TelemetryLogger(C.logFile) if C.logFile else None
     if logger is not None:
         logger.params_note= params_src
     try:
         for step in range(C.maxSteps,0,-1):
             C.get_servers_input()
+            t0= time.perf_counter()
             drive_example(C)
+            t_drive= (time.perf_counter() - t0)*1000.0
             C.respond_to_server()
             # After a server shutdown C.so is None and S.d is stale: skip it.
             if logger is not None and C.so is not None:
-                logger.log(C.S.d, C.R.d, C.__dict__.get('_drive_state', {}).get('diag'))
+                ds= C.__dict__.get('_drive_state', {})
+                logger.log(C.S.d, C.R.d, ds.get('diag'), tuple(ds.get('mapdb_diag', ('', '', '', ''))) + (t_drive,))
     finally:
         # Runs on normal end, server shutdown and Ctrl+C alike.
         if logger is not None:
