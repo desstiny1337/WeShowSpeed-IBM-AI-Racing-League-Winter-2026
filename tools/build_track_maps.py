@@ -17,11 +17,16 @@ format 3 files - section 'segments' - follow the same rules in track3.cpp):
 - the result is a list of (length m, curvature 1/m, > 0 = left) along distFromStart
   (0 = start of the first segment = the start line), consecutive pieces with the same
   curvature merged. The main track width is constant in TORCS (Main Track 'width').
+- spec 0032: the elevation of the centre line at every piece end (z start / end, left /
+  right, grade, banking, 'profil' spline tangents, as track4.cpp; TORCS makes the surface
+  linear in z between the pieces) -> "z": [[s, z], ...], points where the slope does not
+  change left out. The driver derives the vertical curvature (sags / crests) from it.
 
 Output (one JSON object, compact):
   {"format": 1, "_source": ..., "_license": ...,
    "tracks": {"road/corkscrew": {"len": L, "width": w, "turn": total heading change (rad),
-              "copyright": "<from the xml header>", "segs": [[length, kappa], ...]}, ...}}
+              "copyright": "<from the xml header>", "segs": [[length, kappa], ...],
+              "z": [[s, z], ...]}, ...}}
 
 Usage (inside the image, where the track files are):
   python3 tools/build_track_maps.py [--root DIR] [--out maps/track_maps.json]
@@ -46,7 +51,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_OUT = os.path.join(os.path.dirname(HERE), 'maps', 'track_maps.json')
 
 UNITS = {'m': 1.0, 'M': 1.0, None: 1.0, '': 1.0, 'deg': math.pi / 180, 'rad': 1.0,
-         'ft': 0.3048, 'km': 1000.0, 'cm': 0.01, 'mm': 0.001, 'in': 0.0254}
+         'ft': 0.3048, 'km': 1000.0, 'cm': 0.01, 'mm': 0.001, 'in': 0.0254,
+         '%': 0.01, 'percent': 0.01}       # grade / profile tangents (spec 0032)
 
 
 def _load(path):
@@ -80,8 +86,21 @@ def _str(el, name, default=None):
     return default
 
 
-def track_segments(path):
-    """Returns (width, [(length, kappa), ...]) of the main track, as TORCS builds it."""
+def _spline(p0, p1, t0, t1, t):
+    """TORCS TrackSpline() (trackutil.cpp): cubic Hermite from p0 to p1, tangents t0 / t1."""
+    t2 = t * t
+    t3 = t * t2
+    h1 = 3 * t2 - 2 * t3
+    return (1 - h1) * p0 + h1 * p1 + (t3 - 2 * t2 + t) * t0 + (t3 - t2) * t1
+
+
+def track_segments(path, prof=None):
+    """Returns (width, [(length, kappa), ...]) of the main track, as TORCS builds it.
+    Spec 0032: with a list `prof`, appends (length, z of the centre line at the piece end)
+    for every piece (same pieces as the result; TORCS makes the surface linear in z
+    between them): elevation / banking / grade / profile tangents as in track4.cpp
+    (centre = mean of the left and right edge splines; values not given carry over
+    from the previous segment, start at z = 0)."""
     root = _load(path)
     main = _sec(root, 'Main Track')
     width = _num(main, 'width', 15.0)
@@ -90,6 +109,8 @@ def track_segments(path):
     if segs_el is None:
         segs_el = _sec(main, 'segments')          # format 3 (track3.cpp: same segment rules)
     out = []
+    zel = zer = etl = etr = 0.0                   # spec 0032: elevation state carried between segments
+    grade = None
     for seg in segs_el:
         if seg.tag != 'section':
             continue
@@ -122,6 +143,51 @@ def track_segments(path):
                 ta += cur_len / tr
                 tr += dr
             cur_len *= arc / ta
+        if prof is not None:
+            # Spec 0032: elevation of the segment (track4.cpp, "elevation and banking", "profil").
+            zsl = _num(seg, 'z start left', zel)
+            zsr = _num(seg, 'z start right', zer)
+            zel = _num(seg, 'z end left', zel)
+            zer = _num(seg, 'z end right', zer)
+            zs = _num(seg, 'z start')
+            ze = _num(seg, 'z end')
+            grade = _num(seg, 'grade', grade)
+            if zs is not None:
+                zsl = zsr = zs
+            else:
+                zs = (zsl + zsr) / 2.0
+            if ze is not None:
+                zel = zer = ze
+            elif grade is not None:
+                ze = zs + length * grade
+            else:
+                ze = (zel + zer) / 2.0
+            bks = _num(seg, 'banking start', math.atan2(zsl - zsr, width))
+            bke = _num(seg, 'banking end', math.atan2(zel - zer, width))
+            dz = math.tan(bks) * width / 2.0
+            zsl, zsr = zs + dz, zs - dz
+            dz = math.tan(bke) * width / 2.0
+            zel, zer = ze + dz, ze - dz
+            if profil == 'spline':
+                stl = _num(seg, 'profil start tangent left', etl)
+                etl = _num(seg, 'profil end tangent left', etl)
+                stren = _num(seg, 'profil start tangent right', etr)
+                etr = _num(seg, 'profil end tangent right', etr)
+                st_ = _num(seg, 'profil start tangent')
+                et_ = _num(seg, 'profil end tangent')
+                if st_ is not None:
+                    stl = stren = st_
+                if et_ is not None:
+                    etl = etr = et_
+            else:
+                stl = etl = (zel - zsl) / length if length else 0.0
+                stren = etr = (zer - zsr) / length if length else 0.0
+            if not prof:
+                prof.append((0.0, zs))            # z at the start line
+            for i in range(1, steps + 1):
+                u = i / steps
+                prof.append((cur_len, 0.5 * (_spline(zsl, zel, stl * length, etl * length, u)
+                                             + _spline(zsr, zer, stren * length, etr * length, u))))
         rad = r
         for _ in range(steps):
             if t == 'str':
@@ -161,6 +227,41 @@ def merge(segs):
     return [[round(l, 3), float('%.6g' % k)] for l, k in out]
 
 
+def profile_points(prof):
+    """Spec 0032: (length, z at the end) pieces (the first one: (0, z at the start line))
+    -> [[s, z], ...] from s = 0 to the lap length; points where the slope does not change
+    are left out (the profile is linear between the points). s rounded to 1 mm, z to 0.1 mm."""
+    pts = [[0.0, prof[0][1] if prof else 0.0]]
+    s = 0.0
+    for l, z in prof:
+        if l <= 0.0:
+            continue
+        s += l
+        pts.append([s, z])
+    out = [pts[0]]
+    for i in range(1, len(pts) - 1):
+        (s0, z0), (s1, z1), (s2, z2) = out[-1], pts[i], pts[i + 1]
+        if abs((z2 - z1) / (s2 - s1) - (z1 - z0) / (s1 - s0)) > 1e-6:
+            out.append(pts[i])
+    if len(pts) > 1:
+        out.append(pts[-1])
+    return [[round(s, 3), round(z, 4)] for s, z in out]
+
+
+def vertical_kinks(pts, L):
+    """Spec 0032 (report only): slope change (rad, > 0 = sag / dip, < 0 = crest) at every
+    profile point, the lap closed over the start line."""
+    n = len(pts)
+    out = []
+    for i in range(n - 1):
+        s0, z0 = pts[i - 1] if i else (pts[-2][0] - L, pts[-2][1])
+        s1, z1 = pts[i]
+        s2, z2 = pts[i + 1]
+        if s1 - s0 > 0 and s2 - s1 > 0:
+            out.append((s1, (z2 - z1) / (s2 - s1) - (z1 - z0) / (s1 - s0)))
+    return out
+
+
 def build(root):
     tracks = {}
     for xp in sorted(glob.glob(os.path.join(root, '*', '*', '*.xml'))):
@@ -168,18 +269,24 @@ def build(root):
         cat = os.path.basename(os.path.dirname(os.path.dirname(xp)))
         if os.path.basename(xp)[:-4] != name:
             continue
+        prof = []
         try:
-            width, segs = track_segments(xp)
+            width, segs = track_segments(xp, prof)
         except Exception as why:            # a broken / unusual file: skip it, say so
             print('skip %s/%s: %s' % (cat, name, why), file=sys.stderr)
             continue
         L = sum(l for l, _ in segs)
         turn = sum(l * k for l, k in segs)
+        zp = profile_points(prof)
         tracks['%s/%s' % (cat, name)] = {
             'len': round(L, 3), 'width': round(width, 3), 'turn': round(turn, 5),
-            'copyright': header_copyright(xp), 'segs': merge(segs)}
-        print('%-18s len %8.2f  width %5.1f  turn %+7.3f rad  pieces %4d' % (
-            '%s/%s' % (cat, name), L, width, turn, len(tracks['%s/%s' % (cat, name)]['segs'])))
+            'copyright': header_copyright(xp), 'segs': merge(segs), 'z': zp}
+        kinks = vertical_kinks(zp, L)
+        print('%-18s len %8.2f  width %5.1f  turn %+7.3f rad  pieces %4d  z %6.1f..%5.1f m (end %+.2f)  '
+              'kink max sag %+.3f crest %+.3f' % (
+                  '%s/%s' % (cat, name), L, width, turn, len(tracks['%s/%s' % (cat, name)]['segs']),
+                  min(z for _, z in zp), max(z for _, z in zp), zp[-1][1],
+                  max([k for _, k in kinks] or [0.0]), min([k for _, k in kinks] or [0.0])))
     return tracks
 
 
@@ -255,7 +362,8 @@ def main():
         '_source': 'Generated by tools/build_track_maps.py from the TORCS 1.3.7 track files '
                    '(tracks/<category>/<name>/<name>.xml, Main Track segments) of the HPC image '
                    '(hpc/torcs-env.def). len/width m, segs = [length m, curvature 1/m (> 0 = left)] '
-                   'from the start line along distFromStart.',
+                   'from the start line along distFromStart; z = [s m, centre-line elevation m] points, '
+                   'linear between them.',
         '_license': 'Derived from TORCS track files: GPL v2 or later; authors per track in "copyright" '
                     '(from the track file header).',
         'tracks': tracks,

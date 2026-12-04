@@ -324,6 +324,19 @@ DEFAULT_PARAMS= {
     'map_db_grip': 0.7120374473460986,         # grip factor of plans from the database map (times the learned factor f):
                                 # the exact map has sharper short arcs than the own map the plan
                                 # parameters were tuned on, < 1 slows its corners down.
+    # -- Spec 0032. Defaults are neutral (the driver is exactly run18a). --
+    # Learned caps (spec 0020) while following the planned line: v_target -=
+    # learn_plan_w*(v_target - v_learn) if v_learn is lower (1 = full cap, as before; 0 = ignored).
+    'learn_plan_w': 1.0,
+    # Vertical profile of the recognised track (database 'z', spec 0032): vertical curvature
+    # kv = (z(s+w) - 2 z(s) + z(s-w)) / w^2 (w = map_vert_w, > 0 = sag / dip, < 0 = crest) of the
+    # centre line; in a sag v^2*kv <= map_vert_a (the suspension bottoms out: SimCarCollideZ
+    # damage), on a crest v^2*|kv| <= map_vert_crest (the car takes off), approached with
+    # braking_speed(). Only while the recognised database track fits and a plan is in use. 0 -> off.
+    'map_vert_a': 0.0,          # m/s^2, highest vertical acceleration allowed in a sag (0 = off).
+    'map_vert_crest': 0.0,      # m/s^2, highest downward acceleration allowed over a crest (0 = off).
+    'map_vert_w': 5.0,          # m, half width of the second difference of z (TORCS profile steps are 2-20 m).
+    'map_vert_lead': 0.0,       # m, the cap speed is reached this far before the capped bin (braking done before it).
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -417,6 +430,10 @@ MAPDB_NO_PLAN= ('dirt/',)  # recognised but no database plan: loose surface (fri
 MAPDB_LEN_MAX= 10000.0     # m, no database plan on longer tracks (spring 22 km: the spec 0026 part of
                            # the plan, map_plan(), takes ~25 ms in one step -> server timeouts).
 MAPDB= None                # database loaded by mapdb_load() (dict name -> track), {} = none.
+
+# == Vertical profile (spec 0032, used only when map_vert_a or map_vert_crest > 0) ==
+MAP_VERT_AHEAD= 300.0      # m, vertical speed caps farther ahead than this are ignored (as LEARN_LOOKAHEAD).
+MAP_VERT_KMIN= 2e-4        # 1/m, |vertical curvature| below this (R > 5 km) gets no cap.
 
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
@@ -2212,7 +2229,8 @@ def mapdb_load(path=None):
     module) into the module global MAPDB and return it as {name: {'len': lap length m,
     'width': m, 'turn': heading change over a lap (rad), 's': piece starts (m), 'h':
     heading at the piece starts (rad, 0 at the start line), 'ha': sum of |heading
-    change| up to the piece starts (rad), 'k': piece curvature (1/m)}}.
+    change| up to the piece starts (rad), 'k': piece curvature (1/m)}}; spec 0032:
+    'zs' / 'zz' = points of the centre-line elevation profile (m; if the file has them).
     A missing or unreadable file gives {} (the driver then works as without it).'''
     global MAPDB
     db= {}
@@ -2234,6 +2252,11 @@ def mapdb_load(path=None):
             if L > 0 and s:
                 db[name]= {'len': L, 'width': float(t['width']), 'turn': th, 's': s, 'h': h, 'ha': ha,
                            'k': k}
+                # Spec 0032: vertical profile [[s, z], ...] (optional; older files have none).
+                zp= t.get('z')
+                if zp and len(zp) >= 2:
+                    db[name]['zs']= [float(p[0]) for p in zp]
+                    db[name]['zz']= [float(p[1]) for p in zp]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         db= {}
     MAPDB= db
@@ -2254,6 +2277,52 @@ def mapdb_turned(t, s):
     r= clip(s, 0.0, t['len'])
     i= max(0, bisect.bisect_right(t['s'], r) - 1)
     return t['ha'][i] + abs(t['k'][i])*(r - t['s'][i])
+
+def mapdb_z(t, s):
+    '''Spec 0032: centre-line elevation (m) of database track t at distance s (m,
+    folded over the lap), linear between the profile points (as the TORCS surface).'''
+    zs, zz= t['zs'], t['zz']
+    r= s % t['len']
+    i= min(len(zs) - 2, max(0, bisect.bisect_right(zs, r) - 1))
+    span= zs[i + 1] - zs[i]
+    return zz[i] + ((r - zs[i]) / span*(zz[i + 1] - zz[i]) if span > 0 else 0.0)
+
+def mapdb_vert_k(t, s, w):
+    '''Spec 0032: vertical curvature (1/m, > 0 = sag / dip, < 0 = crest) of track t at
+    s: second difference of the elevation over +-w m (w >= 0.5).'''
+    w= max(0.5, w)
+    return (mapdb_z(t, s + w) - 2.0*mapdb_z(t, s) + mapdb_z(t, s - w)) / (w*w)
+
+def map_vert_speed(st, P, dfs):
+    '''Spec 0032: highest speed (km/h) that respects the vertical speed caps of the
+    recognised track (D['vert'] from mapdb_plan_job(): bin starts and caps) within
+    MAP_VERT_AHEAD m ahead, with the braking model of the learned caps
+    (braking_speed()), reached map_vert_lead m before the capped bin (the braking is
+    over before the sag: braking pitch + sag bottom the car out); None if the track is
+    not recognised / fitting or has no cap.'''
+    D= st.get('mapdb')
+    if D is None or D['state'] != 'on' or not D.get('vert'):
+        return None
+    vs, vc, binw, L= D['vert']
+    s= dfs % L
+    n= len(vs)
+    i= bisect.bisect_right(vs, s) - 1
+    inside= i >= 0 and s - vs[i] < binw    # the car is in capped bin i
+    j0= i if inside else i + 1
+    v_ref= P['decel_ref_speed'] / 3.6
+    lead= max(0.0, P['map_vert_lead'])
+    best= None
+    for t in range(n):
+        j= (j0 + t) % n
+        d= 0.0 if (t == 0 and inside) else (vs[j] - s) % L
+        if d > MAP_VERT_AHEAD + lead:
+            break
+        v2= braking_speed(vc[j] / 3.6, max(0.0, d - lead), P['decel'], P['decel_low'], v_ref)
+        if best is None or v2 < best:
+            best= v2
+    if best is None:
+        return None
+    return math.sqrt(max(0.0, best))*3.6
 
 def mapdb_score(t, dfs, samples):
     '''Spec 0030: (sum of squared errors, count) of this step's curvature samples
@@ -2284,11 +2353,15 @@ def mapdb_plan_job(D, t, P, M):
     exact centre line, one sample each; grip factors from mapdb_map()),
     PATH_CHUNK bins per step, kept in D['M'], then its plan exactly as on laps 2+
     (map_plan_job() with the track's width, or map_plan() without path_on).
+    Spec 0032 (map_vert_a / map_vert_crest > 0 and the track has a profile): the
+    vertical speed caps of the bins go to D['vert'] (map_vert_speed()).
     Returns the plan or None.'''
     binw= max(1.0, P['map_bin'])
     L= t['len']
     N= int(math.ceil(L / binw))
     acc= {}
+    vert= (P['map_vert_a'] > 0 or P['map_vert_crest'] > 0) and 'zs' in t   # spec 0032
+    vs, vc= [], []
     for b in range(N):
         if b % PATH_CHUNK == PATH_CHUNK - 1:
             yield
@@ -2296,7 +2369,17 @@ def mapdb_plan_job(D, t, P, M):
         e= min(L, a + binw)
         if e > a:
             acc[b]= [1.0, (mapdb_heading(t, e) - mapdb_heading(t, a)) / (e - a)]
+            if vert:
+                # Spec 0032: speed cap of the bin from the vertical curvature at its centre.
+                kv= mapdb_vert_k(t, 0.5*(a + e), P['map_vert_w'])
+                lim= P['map_vert_a'] if kv > 0 else P['map_vert_crest']
+                if lim > 0 and abs(kv) >= MAP_VERT_KMIN:
+                    v= math.sqrt(lim / abs(kv))*3.6
+                    if v < P['v_max']:
+                        vs.append(a)
+                        vc.append(v)
     D['M']= {'acc': acc, 'track_len': L, 'n': N}
+    D['vert']= (vs, vc, binw, L) if vs else None
     Md= mapdb_map(D, P, M)
     yield
     if P['path_on'] > 0.5:
@@ -2368,7 +2451,7 @@ def mapdb_observe(st, P, M, S, samples, lap_len):
         D= st['mapdb']= {'state': 'search' if db else 'off', 'cands': {n: [0.0, 0] for n in db},
                          'crossed': False, 'track': None, 'rms': None, 'job': None, 'M': None,
                          'plan': None, 'win': [0.0, 0, 0.0], 'win_max': 0.0,
-                         'why': '' if db else 'no database'}
+                         'why': '' if db else 'no database', 'vert': None}
     dfs= S.get('distFromStart', 0.0)
     if D['state'] == 'search':
         C= D['cands']
@@ -2536,7 +2619,17 @@ def drive_example(c, params=None):
         # Spec 0020: respect the speed caps learned on earlier laps.
         v_learn= learn_speed(st, P, S.get('distFromStart', 0.0))
         if v_learn is not None:
-            v_target= min(v_target, v_learn)
+            if P['learn_plan_w'] < 1.0 and plan is not None and plan['path'] is not None:
+                # Spec 0032: on the planned line the learned cap acts with weight learn_plan_w.
+                if v_learn < v_target:
+                    v_target-= max(0.0, P['learn_plan_w'])*(v_target - v_learn)
+            else:
+                v_target= min(v_target, v_learn)
+    if plan is not None and (P['map_vert_a'] > 0 or P['map_vert_crest'] > 0):
+        # Spec 0032: sags / crests of the recognised track ahead.
+        v_vert= map_vert_speed(st, P, S.get('distFromStart', 0.0))
+        if v_vert is not None:
+            v_target= min(v_target, v_vert)
     v_target= clip(v_target, P['v_min'], P['v_max'])
     offtrack= abs(tpos) > 1.0
     if offtrack:
