@@ -307,6 +307,17 @@ DEFAULT_PARAMS= {
                                 # 2*path_chk_b*max(0, d - v*path_brake_t)), applied after the reactive
                                 # floor (it overrides it; d = 0 -> plan + margin here). <= 0 -> off.
     'path_chk_margin': 0.4110180065227828,     # km/h, the car may be this much faster than the plan at any point.
+    # -- Path tracking accuracy (spec 0033). Logs of 15 tracks: the car runs 1.5-2 m
+    #    inside the planned line in corners: path_us + path_slip add ~1 deg more wheel than
+    #    the tyres need and the pull-back of the pure pursuit (~2*e/Ld^2, Ld ~ 33 m) is weak.
+    #    Both neutral by default (0 = off, the driver is unchanged). --
+    'path_ld_k': 0.0,           # m, look-ahead in corners: Ld /= 1 + path_ld_k*|k|, k = largest planned
+                                # curvature between the car and Ld ahead (>= PATH_LD_MIN). 0 -> off.
+    'path_ub_rate': 0.0,        # rad/(m/s^2) per m*s: online correction ub of the understeer term, wheel angle
+                                # -= ub*v^2*k (k = planned curvature at the car); ub grows with the error to the
+                                # inside of planned corners (weighted by v^2*|k| / PATH_UB_AREF), shrinks with
+                                # the error to the outside, kept over laps. 0 -> off.
+    'path_ub_max': 0.004,       # rad/(m/s^2), |ub| cap.
     # -- Track map database (spec 0030, needs map_on). maps/track_maps.json (next to
     #    this file, built by tools/build_track_maps.py from the TORCS track files) holds
     #    the centre-line curvature of every TORCS track. On lap 1 the curvature samples
@@ -412,6 +423,10 @@ PATH_MIN_SPEED= 10.0       # km/h, below this the reactive steering is used.
 PATH_FB_V0= 5.0            # m/s added to the speed in the Stanley term (finite gain when slow).
 PATH_IN_KMIN= 0.002        # 1/m, planned curvature below this (R > 500 m) has no inside / outside.
 PATH_CHK_AHEAD= 400.0      # m, plan bins farther ahead than this are not checked (> braking from 300 km/h).
+PATH_LD_MIN= 4.0           # m, shortest pure-pursuit look-ahead of path_ld_k (spec 0033).
+PATH_UB_AREF= 10.0         # m/s^2, lateral acceleration of weight 1 in the path_ub_rate update (spec 0033).
+PATH_UB_WMAX= 3.0          # cap of that weight.
+PATH_UB_EMAX= 2.0          # m, lateral error is clipped to +-this in the update (slides do not dominate).
 
 # == Track map database (spec 0030, used only when map_on and map_db > 0.5) ==
 MAPDB_FILE= os.path.join(os.path.dirname(os.path.abspath(__file__)), 'maps', 'track_maps.json')
@@ -1972,7 +1987,9 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed):
     v*path_ff_t) - k_ref), k_ref = the same pursuit from the line itself at s
     (on the line k = the planned curvature, no corner cutting; off it the
     pursuit difference pulls back). Wheel angle delta = atan(PATH_WHEELBASE*k) +
-    path_us*v^2*k; steer = delta / PATH_STEER_LOCK.'''
+    path_us*v^2*k; steer = delta / PATH_STEER_LOCK. Spec 0033: path_ld_k shortens
+    Ld in corners, path_ub_rate learns a correction ub of the understeer terms
+    (ps['ub'], delta -= ub*v^2*kp).'''
     if speed < PATH_MIN_SPEED:
         ps['G']= None
         return None
@@ -1999,6 +2016,14 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed):
     sn, cs= math.sin(th0), math.cos(th0)
     phi= th0 - angle
     ld= max(1.0, P['path_ld0'] + P['path_ldt']*v)
+    if P['path_ld_k'] > 0:
+        # Spec 0033: shorter look-ahead in and before corners (stronger pull-back to the line).
+        h, kpn= G['h'], G['kp']
+        j0= int((dfs % G['len']) // h)
+        km= 0.0
+        for i in range(int(ld // h) + 2):
+            km= max(km, abs(kpn[(j0 + i) % G['nn']]))
+        ld= max(min(ld, PATH_LD_MIN), ld / (1.0 + P['path_ld_k']*km))
     cx1, cy1, th1, n1, _= path_pose(G, dfs + ld)
     n1+= o*math.exp(-ld / blend)
     tx, ty= cx1 - n1*math.sin(th1), cy1 + n1*math.cos(th1)
@@ -2028,6 +2053,16 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed):
     if P['path_fb_h'] != 0.0:
         delta-= P['path_fb_h']*he
     kc= kp[j] + t*(kp[(j + 1) % nn] - kp[j])
+    if P['path_ub_rate'] > 0:
+        # Spec 0033: learn the excess of the understeer terms from the error to the inside
+        # of planned corners (car inside -> ub grows -> less wheel), kept over laps.
+        ub= ps.get('ub', 0.0)
+        if abs(kc) >= PATH_IN_KMIN:
+            e_in= clip((y - n0)*math.copysign(1.0, kc), -PATH_UB_EMAX, PATH_UB_EMAX)
+            w= min(PATH_UB_WMAX, v*v*abs(kc) / PATH_UB_AREF)
+            ub= clip(ub + P['path_ub_rate']*LINE_STEP_S*e_in*w, -P['path_ub_max'], P['path_ub_max'])
+            ps['ub']= ub
+        delta-= ub*v*v*kc
     if P['path_steer_max'] > 0:
         # Spec 0029: past the tyre's peak slip angle more lock only loses grip (TORCS logs:
         # 18 deg of wheel for a curve that needs 3, car pushed 6 m wide) -> keep the wheel
