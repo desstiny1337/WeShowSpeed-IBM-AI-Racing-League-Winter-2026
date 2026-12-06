@@ -1,5 +1,5 @@
 {
-    "_comment": "CMA-ES search space for train_cma.py (spec 0010, bounds widened in 0011, damage avoidance params added in 0019, per-corner speed and learning over laps in 0020, lateral grip in 0023, racing line in 0024, track map and plan in 0026, planned line and path tracking in 0027, path tracking v2 and wider path_grip/b0/bmax/err_max in 0029, track map database in 0030, learned caps on the line, vertical profile and v_max in 0032, path tracking accuracy path_ld_k/ub in 0033):{param: [low, high]}. Keys starting with _ are ignored. Params not listed are fixed from --base.",
+    "_comment": "CMA-ES search space for train_cma.py (spec 0010, bounds widened in 0011, damage avoidance params added in 0019, per-corner speed and learning over laps in 0020, lateral grip in 0023, racing line in 0024, track map and plan in 0026, planned line and path tracking in 0027, path tracking v2 and wider path_grip/b0/bmax/err_max in 0029, track map database in 0030, learned caps on the line, vertical profile and v_max in 0032, path tracking accuracy path_ld_k/ub in 0033, low-speed grip model path_mech/path_mech2 and TCS rise limit tcs_rate in 0036):{param: [low, high]}. Keys starting with _ are ignored. Params not listed are fixed from --base.",
     "v_corner": [40.0, 160.0],
     "decel": [6.0, 30.0],
     "dist_margin": [0.0, 40.0],
@@ -106,5 +106,8 @@
     "v_max": [290.0, 340.0],
     "path_ld_k": [-50.0, 200.0],
     "path_ub_rate": [-0.00005, 0.00015],
-    "path_ub_max": [0.001, 0.006]
+    "path_ub_max": [0.001, 0.006],
+    "path_mech": [-10.0, 40.0],
+    "path_mech2": [0.0, 0.012],
+    "tcs_rate": [0.05, 1.5]
 }

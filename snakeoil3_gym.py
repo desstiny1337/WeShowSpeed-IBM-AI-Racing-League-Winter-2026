@@ -318,6 +318,17 @@ DEFAULT_PARAMS= {
                                 # inside of planned corners (weighted by v^2*|k| / PATH_UB_AREF), shrinks with
                                 # the error to the outside, kept over laps. 0 -> off.
     'path_ub_max': 0.004974681109351622,       # rad/(m/s^2), |ub| cap.
+    # -- Low-speed grip of the plan (spec 0036). Logs of 20 tracks: in corners below 120 km/h the car
+    #    holds 25-27 m/s^2 (p98) where the plan's model gives 4-13, so the plan was 40-50 % too slow
+    #    there (the reactive floor hid it). Second grip model ("mechanical + aero", times the grip
+    #    factor f only): the plan uses max(path_grip*f*min(a0 + a2*v^2, amax), f*min(path_mech +
+    #    path_mech2*v^2, amax)) in the corner speed, the braking ellipse, the exit throttle and the
+    #    slip term of the steering. Neutral: path_mech 0, path_mech2 0 (off). --
+    'path_mech': 0.0,           # m/s^2, lateral grip of the second model at zero speed (0 -> off).
+    'path_mech2': 0.0,          # 1/m, its growth with v^2.
+    # TCS rise limit (spec 0036): after a TCS cut the throttle rises by at most tcs_rate per step
+    # (logs: in 1st gear the cut and full throttle alternate every step, slip 0.03 <-> 0.24). >= 1 -> off.
+    'tcs_rate': 1.0,
     # -- Track map database (spec 0030, needs map_on). maps/track_maps.json (next to
     #    this file, built by tools/build_track_maps.py from the TORCS track files) holds
     #    the centre-line curvature of every TORCS track. On lap 1 the curvature samples
@@ -1652,19 +1663,31 @@ def path_menger(ax, ay, bx, by, cx, cy):
 
 def path_alat(P, v, f):
     '''Spec 0027: lateral grip (m/s^2) at speed v (m/s) with grip factor f:
-    f*path_grip*min(path_a0 + path_a2*v^2, path_amax).'''
-    return f*P['path_grip']*min(P['path_a0'] + P['path_a2']*v*v, P['path_amax'])
+    f*path_grip*min(path_a0 + path_a2*v^2, path_amax); spec 0036: at least
+    f*min(path_mech + path_mech2*v^2, path_amax).'''
+    a= f*P['path_grip']*min(P['path_a0'] + P['path_a2']*v*v, P['path_amax'])
+    if P['path_mech'] > 0 or P['path_mech2'] > 0:
+        a= max(a, f*min(P['path_mech'] + P['path_mech2']*v*v, P['path_amax']))
+    return a
+
+def path_v2(g, a0, a2, amax, k):
+    '''Spec 0027: v^2 (m^2/s^2) with v^2*k = g*min(a0 + a2*v^2, amax), k > 0:
+    min(g*amax / k, g*a0 / (k - g*a2)) (second term only if k > g*a2).'''
+    v2= g*amax / k
+    den= k - g*a2
+    if den > 0.0:
+        v2= min(v2, g*a0 / den)
+    return v2
 
 def path_vlim(P, k, f):
     '''Spec 0027: highest speed (m/s) on a path of curvature k (1/m) with the
-    lateral grip of path_alat(): v^2*|k| = g*min(a0 + a2*v^2, amax), g = f*path_grip,
-    so v^2 = min(g*amax / |k|, g*a0 / (|k| - g*a2)) (second term only if |k| > g*a2).'''
-    g= f*P['path_grip']
+    lateral grip of path_alat(): v^2*|k| = g*min(a0 + a2*v^2, amax), g = f*path_grip
+    (path_v2()). Spec 0036: with the second model the larger of both speeds (the
+    grip is the max of both models, so its feasible speeds are the union).'''
     k= max(abs(k), MAP_KAPPA_EPS)
-    v2= g*P['path_amax'] / k
-    den= k - g*P['path_a2']
-    if den > 0.0:
-        v2= min(v2, g*P['path_a0'] / den)
+    v2= path_v2(f*P['path_grip'], P['path_a0'], P['path_a2'], P['path_amax'], k)
+    if P['path_mech'] > 0 or P['path_mech2'] > 0:
+        v2= max(v2, path_v2(f, P['path_mech'], P['path_mech2'], P['path_amax'], k))
     return math.sqrt(max(0.0, v2))
 
 def path_run(gen):
@@ -2603,6 +2626,7 @@ def drive_example(c, params=None):
         R['accel']= clip(P['reverse_accel'], 0, 1)
         R['brake']= 0
         st['brake_prev']= 0.0
+        st['tcs_a']= None
         return
 
     # -- Target speed from the free distance ahead --
@@ -2746,10 +2770,21 @@ def drive_example(c, params=None):
         if slip > P['abs_slip']:
             brake*= clip(1 - P['abs_gain']*(slip - P['abs_slip']), 0, 1)
     # TCS: driven (rear) wheels faster than the car -> cut throttle.
+    tcs_cut= False
     if accel > 0 and speed > max(P['tcs_min_speed'], 1.0):
         slip= ((wsv[2] + wsv[3]) / 2 * rr - v_ms) / v_ms
         if slip > P['tcs_slip']:
             accel*= clip(1 - P['tcs_gain']*(slip - P['tcs_slip']), 0, 1)
+            tcs_cut= True
+    if P['tcs_rate'] < 1.0:
+        # Spec 0036: after a TCS cut the throttle comes back by at most tcs_rate per step
+        # (st['tcs_a'] = throttle of the last step while ramping, None = no limit).
+        ta= st.get('tcs_a')
+        if ta is not None and accel > ta + P['tcs_rate']:
+            accel= max(0.0, ta + P['tcs_rate'])
+            st['tcs_a']= accel
+        else:
+            st['tcs_a']= accel if tcs_cut else None
     if on_path is not None and accel > 0 and P['path_exit'] > 0:
         # Spec 0027: friction ellipse on the throttle - the lateral grip used on the
         # planned curve (r = v^2*|kp| / path_alat()) leaves sqrt(1 - r^2) for traction.
