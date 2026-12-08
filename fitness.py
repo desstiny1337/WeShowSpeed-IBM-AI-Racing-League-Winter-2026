@@ -13,6 +13,11 @@ Offline mode (no simulator): score existing telemetry CSVs.
 
     python3 fitness.py --score-csv runs/0008_local_corkscrew.csv --laps 1
 
+Robustness (spec 0038, all off by default): --perturb '{"hold_p":0.001,"hold_n":8}'
+runs every track (again, or only that with --no-nominal) under test conditions of the
+driver (snakeoil3_gym.PERTURB_KEYS: repeated / delayed actions, sensor noise, ...);
+--k-osc adds a penalty for steering weave at speed.
+
 Standard library only. Exit code 0 even when a track fails (the failure is in
 the score); 2 only for usage errors.
 '''
@@ -29,6 +34,7 @@ import signal
 import subprocess
 import sys
 import time
+import zlib
 
 HERE= os.path.dirname(os.path.abspath(__file__))
 
@@ -65,6 +71,18 @@ FINISH_PROGRESS_MIN= 0.995 # last-lap fallback: progress needed when the final c
 K_SLIP= 0.0               # s per second of sliding (--k-slip).
 SLIP_PENALTY_DEG= 15.0    # deg, |beta| above this counts as sliding (--slip-deg).
 SLIP_MIN_SPEED= 30.0      # km/h, below this speedX beta is not counted (same as the driver).
+# Steering oscillation (spec 0038): the logged steer is split into swings between turning points
+# (a turning point is confirmed once steer has come back OSC_HYST from it); a swing of at least
+# OSC_DSTEER that takes at most OSC_T s with speedX > OSC_MIN_SPEED at both ends is a weave.
+# osc_s = total duration of such swings; score += K_OSC*osc_s. K_OSC 0 -> scores unchanged.
+K_OSC= 0.0                # s per second of weaving (--k-osc).
+OSC_DSTEER= 0.3           # steer units (-1..1), smallest swing counted (--osc-dsteer).
+OSC_T= 0.4                # s, longest swing counted (one half period; 0.4 s = 1.25 Hz and faster).
+OSC_HYST= 0.05            # steer units, turning point hysteresis (ignores step-to-step jitter).
+OSC_MIN_SPEED= 120.0      # km/h, slower swings are not counted (--osc-speed).
+# Robustness runs (spec 0038, --perturb): the driver runs again under test conditions (sensor noise,
+# delayed action, ...: snakeoil3_gym.PERTURB_KEYS), passed in this environment variable.
+PERTURB_ENV= 'SNAKEOIL_PERTURB'
 
 # == Run control ==
 STEPS_PER_S= 50           # SCR server: one step = 20 ms of sim time.
@@ -89,7 +107,8 @@ MAX_SCR_IDX= 9            # scr_server supports driver idx 0..9.
 CSV_COLUMNS= ['step', 'curLapTime', 'lastLapTime', 'distFromStart', 'distRaced',
               'speedX', 'trackPos', 'damage']
 # Read when present; a missing column or an unparsable value gives None (the row is kept).
-OPTIONAL_COLUMNS= ['speedY']
+OPTIONAL_COLUMNS= ['speedY', 'steer', 'gear', 'gear_cmd']
+SHIFT_LOOK= 6             # rows after a commanded gear change searched for the new gear (spec 0038).
 
 
 # ---------------------------------------------------------------- CSV analysis
@@ -133,6 +152,76 @@ def estimate_track_length(rows):
             if L > 100.0:
                 return L, 'wrap'
     return max(r['distFromStart'] for r in rows), 'max_dfs'
+
+
+def steer_weaving(rows, dsteer=None, t_max=None, v_min=None):
+    '''Spec 0038: (osc_s, osc_n) = total duration (s) and number of the fast large steering
+    swings (see OSC_*; dsteer / t_max / v_min override OSC_DSTEER / OSC_T / OSC_MIN_SPEED).
+    Rows without a steer value are skipped.'''
+    ds= OSC_DSTEER if dsteer is None else dsteer
+    tm= OSC_T if t_max is None else t_max
+    vm= OSC_MIN_SPEED if v_min is None else v_min
+    idx= [i for i, r in enumerate(rows) if r.get('steer') is not None]
+    if len(idx) < 3:
+        return 0.0, 0
+    S= [rows[i]['steer'] for i in idx]
+    pts= []                     # turning points (positions in idx)
+    d, mn, mx, ext= 0, 0, 0, 0  # d: 0 = no direction yet, +1 rising, -1 falling
+    for j in range(1, len(S)):
+        s= S[j]
+        if d == 0:
+            if s < S[mn]:
+                mn= j
+            if s > S[mx]:
+                mx= j
+            if S[mx] - S[mn] >= OSC_HYST:
+                if mn < mx:
+                    pts.append(mn)
+                    d, ext= 1, mx
+                else:
+                    pts.append(mx)
+                    d, ext= -1, mn
+        elif d > 0:
+            if s >= S[ext]:
+                ext= j
+            elif S[ext] - s >= OSC_HYST:
+                pts.append(ext)
+                d, ext= -1, j
+        else:
+            if s <= S[ext]:
+                ext= j
+            elif s - S[ext] >= OSC_HYST:
+                pts.append(ext)
+                d, ext= 1, j
+    osc_steps, n= 0, 0
+    for a, b in zip(pts, pts[1:]):
+        ia, ib= idx[a], idx[b]
+        if (abs(S[b] - S[a]) >= ds and ib - ia <= tm * STEPS_PER_S
+                and rows[ia]['speedX'] > vm and rows[ib]['speedX'] > vm):
+            osc_steps+= ib - ia
+            n+= 1
+    return osc_steps / float(STEPS_PER_S), n
+
+
+def shift_delays(rows):
+    '''Spec 0038: action delay seen at gear shifts. The server applies the answer to the sensors
+    of row k during the next step, so a gear commanded at row k shows in row k+1; with a lasting
+    extra delay (answers late after a server timeout) in row k+1+d. Returns (shifts, late shifts,
+    largest d). Shifts not seen within SHIFT_LOOK rows (spins) are skipped.'''
+    n= late= dmax= 0
+    for k in range(1, len(rows) - SHIFT_LOOK):
+        gc, gp, g= rows[k].get('gear_cmd'), rows[k - 1].get('gear_cmd'), rows[k].get('gear')
+        if gc is None or gp is None or g is None or gc == gp or gc == g:
+            continue
+        for j in range(k + 1, k + 1 + SHIFT_LOOK):
+            if rows[j].get('gear') == gc:
+                d= j - k - 1
+                n+= 1
+                if d > 0:
+                    late+= 1
+                    dmax= max(dmax, d)
+                break
+    return n, late, dmax
 
 
 def analyze(rows, laps, server_stopped=False, slip_deg=None):
@@ -191,7 +280,14 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
         lap_times.append(rows[-1]['curLapTime'] + 1.0 / STEPS_PER_S)
         estimated_last= True
     slip_laps.extend([0] * (len(lap_times) - len(slip_laps)))
+    osc_s, osc_n= steer_weaving(rows)
+    shifts, shifts_late, shift_delay= shift_delays(rows)
     m.update({
+        'osc_s': osc_s,
+        'osc_n': osc_n,
+        'shifts': shifts,
+        'shifts_late': shifts_late,
+        'shift_delay_max': shift_delay,
         'laps_done': min(len(lap_times), laps),
         'lap_times': lap_times[:laps],
         'lap_time_total': sum(lap_times[:laps]),
@@ -213,11 +309,12 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
     return m
 
 
-def score_run(m, laps, time_limit_s, failure=None, k_damage=None, k_offtrack=None, k_slip=None):
+def score_run(m, laps, time_limit_s, failure=None, k_damage=None, k_offtrack=None, k_slip=None,
+              k_osc=None):
     '''Return (score, status). `m` = analyze() result or None (no data),
     `time_limit_s` = sim time limit of the run (s), `failure` = infra status
     ('timeout', 'driver_error', 'no_connect', 'sim_error', 'sim_crash') or None.
-    `k_damage`/`k_offtrack`/`k_slip` override K_DAMAGE/K_OFFTRACK/K_SLIP when not None.'''
+    `k_damage`/`k_offtrack`/`k_slip`/`k_osc` override K_DAMAGE/K_OFFTRACK/K_SLIP/K_OSC when not None.'''
     if failure is not None and not (failure == 'sim_crash' and m is not None):
         return FAIL_SCORE, failure  # sim_crash with data is graded below
     if m is None:
@@ -228,6 +325,9 @@ def score_run(m, laps, time_limit_s, failure=None, k_damage=None, k_offtrack=Non
     penalty= kd * m['damage'] + ko * m['offtrack_s']
     if ks > 0:
         penalty+= ks * m.get('slip_s', 0.0)  # spec 0024; k_slip 0 leaves the score bit-identical
+    ko_= K_OSC if k_osc is None else k_osc
+    if ko_ > 0:
+        penalty+= ko_ * m.get('osc_s', 0.0)  # spec 0038; k_osc 0 leaves the score bit-identical
     base= time_limit_s + UNFINISHED_PENALTY * (1.0 - m['progress']) * time_limit_s
     if failure == 'sim_crash':
         return base + SIM_CRASH_PENALTY * time_limit_s + penalty, 'sim_crash'
@@ -237,13 +337,13 @@ def score_run(m, laps, time_limit_s, failure=None, k_damage=None, k_offtrack=Non
 
 
 def evaluate_csv(path, laps, time_limit_s, server_stopped=False, failure=None,
-                 k_damage=None, k_offtrack=None, k_slip=None, slip_deg=None):
+                 k_damage=None, k_offtrack=None, k_slip=None, slip_deg=None, k_osc=None):
     '''Read + analyze + score one CSV. Returns a metrics dict with
     'score' and 'status'.'''
     rows= read_telemetry(path)
     m= (analyze(rows, laps, server_stopped, slip_deg)
         if rows is not None and len(rows) >= MIN_ROWS else None)
-    score, status= score_run(m, laps, time_limit_s, failure, k_damage, k_offtrack, k_slip)
+    score, status= score_run(m, laps, time_limit_s, failure, k_damage, k_offtrack, k_slip, k_osc)
     out= dict(m) if m else {}
     out.update({'score': score, 'status': status, 'time_limit_s': time_limit_s})
     return out
@@ -294,11 +394,11 @@ def lap_limit_s(name, max_lap_time, factor):
 POSIX= os.name == 'posix'
 
 
-def popen(cmd, log_path, cwd):
+def popen(cmd, log_path, cwd, env=None):
     kw= {'start_new_session': True} if POSIX else {}
     with open(log_path, 'w') as logf:
         return subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, cwd=cwd, **kw)
+                                stdin=subprocess.DEVNULL, cwd=cwd, env=env, **kw)
 
 
 def kill_group(p, sig):
@@ -349,9 +449,11 @@ def read_text(path):
         return ''
 
 
-def run_track(args, cat, name, template_text, workdir, port):
-    '''Run one track; returns the per-track result dict.'''
-    tag= '%s_%s' % (cat, name)
+def run_track(args, cat, name, template_text, workdir, port, perturb=None, suffix=''):
+    '''Run one track; returns the per-track result dict. `perturb` (spec 0038) = test
+    conditions for the driver (dict, passed in PERTURB_ENV) or None (normal run);
+    `suffix` is added to the file names of the run.'''
+    tag= '%s_%s%s' % (cat, name, suffix)
     xml_path= os.path.join(workdir, 'race_%s.xml' % tag)
     csv_path= os.path.join(workdir, '%s.csv' % tag)
     sim_log= os.path.join(workdir, '%s.sim.log' % tag)
@@ -368,6 +470,10 @@ def run_track(args, cat, name, template_text, workdir, port):
     sim_cmd= shlex.split(args.sim) + ['torcs', '-r', xml_path]
     drv_cmd= args.python_cmd + ['-u', args.driver, '--params', args.params,
                                 '--log', csv_path, '-m', str(max_steps), '-p', str(port)]
+    drv_env= dict(os.environ)   # spec 0038: test conditions only when asked for
+    drv_env.pop(PERTURB_ENV, None)
+    if perturb is not None:
+        drv_env[PERTURB_ENV]= json.dumps(perturb, sort_keys=True)
     t0= time.monotonic()
     sim= drv= None
     failure= None
@@ -384,7 +490,7 @@ def run_track(args, cat, name, template_text, workdir, port):
             if sim.poll() is not None:
                 failure= 'sim_error'
         if failure is None:
-            drv= popen(drv_cmd, drv_log, workdir)
+            drv= popen(drv_cmd, drv_log, workdir, drv_env)
             t_drv= time.monotonic()
             t_sim_exit= None
             while drv.poll() is None:
@@ -422,9 +528,11 @@ def run_track(args, cat, name, template_text, workdir, port):
         failure= 'sim_crash'
     server_stopped= 'Server has stopped the race' in read_text(drv_log)
     res= evaluate_csv(csv_path, args.laps, score_limit_s, server_stopped, failure,
-                      args.k_damage, args.k_offtrack, args.k_slip, args.slip_deg)
+                      args.k_damage, args.k_offtrack, args.k_slip, args.slip_deg, args.k_osc)
     res.update({'track': '%s/%s' % (cat, name), 'wall_s': wall, 'max_steps': max_steps,
                 'server_stopped': server_stopped, 'sim_exit_code': sim_exit_code})
+    if perturb is not None:
+        res['perturb']= perturb
     if failure is not None and os.path.exists(csv_path):
         # Keep the partial metrics for diagnostics (score stays FAIL_SCORE unless sim_crash).
         rows= read_telemetry(csv_path)
@@ -446,12 +554,14 @@ def run_track(args, cat, name, template_text, workdir, port):
 # ---------------------------------------------------------------- output
 
 def fmt_line(r):
+    pre= ('*' + r['track']) if 'perturb' in r else r['track']  # spec 0038: * = run under --perturb
     if 'laps_done' in r:
-        return ('%-22s %-12s laps %d/%d time %7.2f dmg %6.0f off %6.2f s slip %6.2f s prog %.3f vmax %5.1f -> %9.2f  (wall %.1f s)'
-                % (r['track'], r['status'], r['laps_done'], r.get('laps', 0), r['lap_time_total'],
+        return ('%-22s %-12s laps %d/%d time %7.2f dmg %6.0f off %6.2f s slip %6.2f s prog %.3f vmax %5.1f -> %9.2f  (wall %.1f s) osc %.2f s late shifts %d/%d'
+                % (pre, r['status'], r['laps_done'], r.get('laps', 0), r['lap_time_total'],
                    r['damage'], r['offtrack_s'], r.get('slip_s', 0.0), r['progress'], r['max_speed'],
-                   r['score'], r.get('wall_s', 0.0)))
-    return '%-22s %-12s no data -> %9.2f  (wall %.1f s)' % (r['track'], r['status'], r['score'], r.get('wall_s', 0.0))
+                   r['score'], r.get('wall_s', 0.0), r.get('osc_s', 0.0), r.get('shifts_late', 0),
+                   r.get('shifts', 0)))
+    return '%-22s %-12s no data -> %9.2f  (wall %.1f s)' % (pre, r['status'], r['score'], r.get('wall_s', 0.0))
 
 
 def write_json(path, data):
@@ -471,7 +581,10 @@ def constants(args=None):
     ko= args.k_offtrack if args is not None and args.k_offtrack is not None else K_OFFTRACK
     ks= args.k_slip if args is not None and args.k_slip is not None else K_SLIP
     sd= args.slip_deg if args is not None and args.slip_deg is not None else SLIP_PENALTY_DEG
+    kosc= args.k_osc if args is not None and args.k_osc is not None else K_OSC
     return {'K_DAMAGE': kd, 'K_OFFTRACK': ko, 'K_SLIP': ks, 'SLIP_PENALTY_DEG': sd,
+            'K_OSC': kosc, 'OSC_DSTEER': OSC_DSTEER, 'OSC_T': OSC_T, 'OSC_HYST': OSC_HYST,
+            'OSC_MIN_SPEED': OSC_MIN_SPEED,
             'SLIP_MIN_SPEED': SLIP_MIN_SPEED, 'UNFINISHED_PENALTY': UNFINISHED_PENALTY,
             'FAIL_SCORE': FAIL_SCORE, 'SIM_CRASH_PENALTY': SIM_CRASH_PENALTY,
             'SIM_EXIT_GRACE_S': SIM_EXIT_GRACE_S, 'OFFTRACK_TRACKPOS': OFFTRACK_TRACKPOS,
@@ -487,6 +600,16 @@ def load_effective_params(path):
     finally:
         sys.path.pop(0)
     return snakeoil3_gym.load_params(path)
+
+
+def check_perturb(spec):
+    '''Spec 0038: validate a --perturb object with the driver's own parser (ValueError if bad).'''
+    sys.path.insert(0, HERE)
+    try:
+        import snakeoil3_gym
+    finally:
+        sys.path.pop(0)
+    snakeoil3_gym.Perturb(spec)
 
 
 # ---------------------------------------------------------------- main
@@ -529,6 +652,23 @@ def build_parser():
                     % (SLIP_MIN_SPEED, K_SLIP))
     ap.add_argument('--slip-deg', type=float, default=None,
                     help='body slip angle |atan2(speedY, speedX)|, deg, counted as sliding [%s]' % SLIP_PENALTY_DEG)
+    ap.add_argument('--k-osc', type=float, default=None,
+                    help='score s per second of steering weave (swings >= --osc-dsteer within %g s above '
+                    '--osc-speed) [%s]' % (OSC_T, K_OSC))
+    ap.add_argument('--osc-dsteer', type=float, default=None,
+                    help='smallest steer swing counted as weave [%s]' % OSC_DSTEER)
+    ap.add_argument('--osc-speed', type=float, default=None,
+                    help='km/h, weave is counted above this speedX [%s]' % OSC_MIN_SPEED)
+    ap.add_argument('--perturb', action='append', metavar='JSON',
+                    help='robustness run (repeatable): every track (or --perturb-tracks) is run again with '
+                    'these driver test conditions, e.g. \'{"delay":1}\' (keys: snakeoil3_gym.PERTURB_KEYS); '
+                    'the seed is made per track from "seed" and the track name')
+    ap.add_argument('--perturb-tracks', default=None,
+                    help='comma-separated subset of --tracks for the --perturb runs [all]')
+    ap.add_argument('--robust-agg', choices=('mean', 'max'), default='mean',
+                    help='per-track score from the normal and the --perturb runs [%(default)s]')
+    ap.add_argument('--no-nominal', action='store_true',
+                    help='with --perturb: skip the normal run of the --perturb tracks (score = --perturb runs)')
     ap.add_argument('--keep-logs', action='store_true', help='keep race xml, CSV and logs in workdir')
     ap.add_argument('--score-csv', action='append', metavar='CSV',
                     help='offline: score an existing telemetry CSV (repeatable), no simulator')
@@ -543,18 +683,24 @@ def main(argv=None):
     if args.max_lap_time <= 0:
         ap.error('--max-lap-time must be > 0')
     for opt, val in (('--k-damage', args.k_damage), ('--k-offtrack', args.k_offtrack),
-                     ('--k-slip', args.k_slip)):
+                     ('--k-slip', args.k_slip), ('--k-osc', args.k_osc),
+                     ('--osc-dsteer', args.osc_dsteer), ('--osc-speed', args.osc_speed)):
         if val is not None and not (math.isfinite(val) and val >= 0):
             ap.error('%s must be a finite number >= 0' % opt)
     if args.slip_deg is not None and not (0 < args.slip_deg < 90):
         ap.error('--slip-deg must be in (0, 90)')
+    global OSC_DSTEER, OSC_MIN_SPEED  # spec 0038: CLI overrides of the weave metric
+    if args.osc_dsteer is not None:
+        OSC_DSTEER= args.osc_dsteer
+    if args.osc_speed is not None:
+        OSC_MIN_SPEED= args.osc_speed
 
     if args.score_csv:
         limit_s= args.laps * args.max_lap_time + START_MARGIN_S
         results= []
         for p in args.score_csv:
             r= evaluate_csv(p, args.laps, limit_s, k_damage=args.k_damage, k_offtrack=args.k_offtrack,
-                            k_slip=args.k_slip, slip_deg=args.slip_deg)
+                            k_slip=args.k_slip, slip_deg=args.slip_deg, k_osc=args.k_osc)
             r.update({'track': os.path.basename(p), 'laps': args.laps})
             results.append(r)
             print(fmt_line(r))
@@ -581,6 +727,24 @@ def main(argv=None):
         effective= load_effective_params(args.params)
     except ValueError as why:
         ap.error(str(why))
+    perturbs= []                # spec 0038
+    for text in args.perturb or ():
+        try:
+            spec= json.loads(text)
+            check_perturb(spec)
+        except ValueError as why:
+            ap.error('--perturb %s: %s' % (text, why))
+        perturbs.append(spec)
+    ptracks= None
+    if args.perturb_tracks:
+        try:
+            ptracks= set(parse_track(t) for t in args.perturb_tracks.split(',') if t.strip())
+        except ValueError as why:
+            ap.error(str(why))
+        if not ptracks <= set(tracks):
+            ap.error('--perturb-tracks must be a subset of --tracks')
+    if (args.perturb_tracks or args.no_nominal) and not perturbs:
+        ap.error('--perturb-tracks / --no-nominal need --perturb')
     try:
         with open(args.race_template, encoding='utf-8') as f:
             template_text= f.read()
@@ -606,13 +770,37 @@ def main(argv=None):
 
     t0= time.time()
     results= []
+    perturbed= []               # spec 0038: --perturb runs
+    track_scores= []            # per-track score (normal run, or aggregated with the --perturb runs)
     for cat, name in tracks:
-        r= run_track(args, cat, name, template_text, workdir, args.port)
-        r['laps']= args.laps
-        results.append(r)
-        print(fmt_line(r))
-        sys.stdout.flush()
-    total= sum(r['score'] for r in results)
+        scores= []
+        robust= bool(perturbs) and (ptracks is None or (cat, name) in ptracks)
+        if not (robust and args.no_nominal):
+            r= run_track(args, cat, name, template_text, workdir, args.port)
+            r['laps']= args.laps
+            results.append(r)
+            scores.append(r['score'])
+            print(fmt_line(r))
+            sys.stdout.flush()
+        if robust:
+            for j, spec in enumerate(perturbs):
+                pj= dict(spec)
+                # Fixed seed per (spec, track): deterministic, but every track sees other noise.
+                pj['seed']= (int(spec.get('seed', 0))*100003
+                             + zlib.crc32(('%s/%s' % (cat, name)).encode('utf-8')) % 100003)
+                r= run_track(args, cat, name, template_text, workdir, args.port, pj, '_p%d' % j)
+                r['laps']= args.laps
+                perturbed.append(r)
+                scores.append(r['score'])
+                print(fmt_line(r))
+                sys.stdout.flush()
+        if len(scores) == 1:
+            track_scores.append(scores[0])
+        elif args.robust_agg == 'max':
+            track_scores.append(max(scores))
+        else:
+            track_scores.append(sum(scores) / len(scores))
+    total= sum(track_scores)
     data= {
         'params_file': args.params,
         'params': effective,
@@ -629,6 +817,10 @@ def main(argv=None):
         'wall_s': time.time() - t0,
         'workdir': workdir,
     }
+    if perturbs:
+        data.update({'perturb': perturbs, 'perturb_tracks': args.perturb_tracks, 'robust_agg': args.robust_agg,
+                     'no_nominal': args.no_nominal, 'perturbed': perturbed,
+                     'track_scores': dict(zip(['%s/%s' % t for t in tracks], track_scores))})
     write_json(out, data)
     if not args.keep_logs:
         try:

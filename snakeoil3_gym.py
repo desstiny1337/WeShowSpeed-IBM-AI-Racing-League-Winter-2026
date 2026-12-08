@@ -62,6 +62,8 @@ import csv
 import json
 import math
 import bisect
+import random
+import select
 PI= 3.14159265359
 
 data_size = 2**17
@@ -329,6 +331,13 @@ DEFAULT_PARAMS= {
     # TCS rise limit (spec 0036): after a TCS cut the throttle rises by at most tcs_rate per step
     # (logs: in 1st gear the cut and full throttle alternate every step, slip 0.03 <-> 0.24). >= 1 -> off.
     'tcs_rate': 1.0,
+    # Re-sync after a server timeout (spec 0038, not a driving parameter): the server sends the next
+    # sensors only after it has read an answer or given up waiting (timeout: the previous action is
+    # repeated). So a newer sensor packet already waiting when the answer is ready means the server
+    # timed out: that answer would be applied one step late, and every later one too. > 0.5 -> such an
+    # answer is not sent, the next one reaches the server in time (one repeated action, no lasting
+    # delay). Without timeouts nothing changes. 0 -> off (as before).
+    'client_resync': 0.0,
     # -- Track map database (spec 0030, needs map_on). maps/track_maps.json (next to
     #    this file, built by tools/build_track_maps.py from the TORCS track files) holds
     #    the centre-line curvature of every TORCS track. On lap 1 the curvature samples
@@ -461,6 +470,33 @@ MAPDB= None                # database loaded by mapdb_load() (dict name -> track
 # == Vertical profile (spec 0032, used only when map_vert_a or map_vert_crest > 0) ==
 MAP_VERT_AHEAD= 300.0      # m, vertical speed caps farther ahead than this are ignored (as LEARN_LOOKAHEAD).
 MAP_VERT_KMIN= 2e-4        # 1/m, |vertical curvature| below this (R > 5 km) gets no cap.
+
+# == Test conditions for robustness evaluation (spec 0038) ==
+# Off unless this environment variable holds a JSON object (fitness.py --perturb sets it for the
+# driver process); the race driver never sets it. Keys and neutral values: PERTURB_KEYS.
+PERTURB_ENV= 'SNAKEOIL_PERTURB'
+PERTURB_KEYS= {
+    'seed': 0,          # int, random seed (the run stays deterministic for a given seed).
+    'delay': 0,         # int steps, extra delay of the sent action from step delay_from on (the client
+                        # one step behind after a server timeout: the late answer waits in the UDP queue).
+    'delay_from': 0,    # int, step (0 = first sensor packet = first --log row) where the delay starts;
+                        # at that step the server repeats the previous action (as after a timeout).
+    'lag_p': 0.0,       # probability per step of a server timeout: the previous action is repeated and
+                        # the delay grows by one step, up to lag_max (random timeouts).
+    'lag_max': 1,       # int steps, largest delay from lag_p events.
+    'noise_angle': 0.0, # rad, std of the gaussian noise on 'angle'.
+    'noise_tpos': 0.0,  # std of the gaussian noise on 'trackPos' (1 = half the track width).
+    'noise_speed': 0.0, # km/h, std of the gaussian noise on speedX and speedY.
+    'noise_track': 0.0, # relative std of the range finders (SCR noisy mode: 0.1), rays < 0 untouched.
+    'steer_scale': 1.0, # sent steer = clip(steer*steer_scale, -1, 1) (steering gain different from the model).
+    'hold_p': 0.0,      # probability per step that the server keeps the previous action for hold_n steps
+                        # (a client hiccup with client_resync: answers dropped, no lasting delay).
+    'hold_n': 8,        # int steps of such a hold.
+    'stall_p': 0.0,     # probability per step that the client stalls stall_s before answering: real
+                        # server timeouts (the server waits ~10 ms on PERUN, a 0.15 s stall = 14-15 of them).
+    'stall_at': -1,     # int, step with one such stall (-1 = none).
+    'stall_s': 0.15,    # s, length of a stall.
+}
 
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
@@ -2845,6 +2881,123 @@ def drive_example(c, params=None):
     R['gear']= min(gear, gear_max)
     return
 
+class Perturb():
+    '''Spec 0038: test conditions for the robustness evaluation (fitness.py --perturb):
+    sensor noise (drive_example() sees noisy sensors, the log keeps the true ones), a
+    delayed / repeated action (server timeouts), a steering gain error, client stalls
+    (real timeouts, not deterministic: wall clock). Built from the
+    JSON object in the environment variable PERTURB_ENV; perturb_from_env() returns None
+    when it is not set, and the driver is then exactly as before.'''
+    def __init__(self, spec):
+        if not isinstance(spec, dict):
+            raise ValueError('%s must hold a JSON object' % PERTURB_ENV)
+        unknown= sorted(set(spec) - set(PERTURB_KEYS))
+        if unknown:
+            raise ValueError('unknown %s key(s): %s (known: %s)' % (
+                PERTURB_ENV, ', '.join(unknown), ', '.join(sorted(PERTURB_KEYS))))
+        self.p= dict(PERTURB_KEYS)
+        for k, v in spec.items():
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError('%s key %s must be a number, got %r' % (PERTURB_ENV, k, v))
+            self.p[k]= v
+        self.rng= random.Random(int(self.p['seed']))
+        self.step= 0            # sensor packets seen (= --log rows)
+        self.lag= 0             # current delay of the sent action, steps
+        self.msgs= []           # computed action messages, newest last
+        self.last= None         # last message sent
+        self.lag_events= 0
+        self.stalls= 0
+        self.hold= 0            # steps of the current hold still to go
+        self.holds= 0
+
+    def sense(self, S):
+        '''Noisy copy of the server state dict (S itself if there is no noise).'''
+        p= self.p
+        if not (p['noise_angle'] > 0 or p['noise_tpos'] > 0 or p['noise_speed'] > 0 or p['noise_track'] > 0):
+            return S
+        g= self.rng.gauss
+        N= dict(S)
+        if p['noise_angle'] > 0 and 'angle' in N:
+            N['angle']= N['angle'] + g(0.0, p['noise_angle'])
+        if p['noise_tpos'] > 0 and 'trackPos' in N:
+            N['trackPos']= N['trackPos'] + g(0.0, p['noise_tpos'])
+        if p['noise_speed'] > 0:
+            for k in ('speedX', 'speedY'):
+                if k in N:
+                    N[k]= N[k] + g(0.0, p['noise_speed'])
+        if p['noise_track'] > 0 and type(N.get('track')) is list:
+            N['track']= [x*g(1.0, p['noise_track']) if x >= 0 else x for x in N['track']]
+        return N
+
+    def respond(self, C, resync=False):
+        '''Send the action of this step (C.R) with the configured delay / timeouts / steer gain /
+        stalls; resync -> client_resync (spec 0038): no answer if newer sensors are waiting.
+        Returns False if the answer was not sent because of resync.'''
+        if not C.so:
+            return True
+        p= self.p
+        R= C.R.d
+        steer= R['steer']
+        if p['steer_scale'] != 1.0:
+            R['steer']= clip(steer*p['steer_scale'], -1, 1)
+        self.msgs.append(repr(C.R))
+        R['steer']= steer
+        repeat= False
+        if p['delay'] > 0 and self.step == int(p['delay_from']):
+            self.lag+= int(p['delay'])
+            repeat= True
+        if p['lag_p'] > 0 and self.rng.random() < p['lag_p'] and self.lag < int(p['lag_max']):
+            self.lag+= 1
+            self.lag_events+= 1
+            repeat= True
+        if self.hold > 0:
+            self.hold-= 1
+            repeat= True
+        elif p['hold_p'] > 0 and self.rng.random() < p['hold_p'] and int(p['hold_n']) > 0:
+            self.hold= int(p['hold_n']) - 1
+            self.holds+= 1
+            repeat= True
+        keep= self.lag + 1
+        if len(self.msgs) > keep:
+            del self.msgs[:-keep]
+        if repeat and self.last is not None:
+            msg= self.last      # timeout: the server keeps the previous action
+        else:
+            msg= self.msgs[0] if len(self.msgs) > self.lag else self.last or self.msgs[0]
+        if (int(p['stall_at']) == self.step
+                or (p['stall_p'] > 0 and self.rng.random() < p['stall_p'])):
+            self.stalls+= 1
+            time.sleep(max(0.0, p['stall_s']))
+        self.step+= 1
+        if resync and server_waiting(C):
+            return False
+        self.last= msg
+        try:
+            C.so.sendto(msg.encode(), (C.host, C.port))
+        except socket.error as emsg:
+            print('Error sending to server: %s' % (emsg,))
+            sys.exit(-1)
+        return True
+
+def server_waiting(C):
+    '''Spec 0038: True if a newer packet from the server is already waiting (the server timed out
+    on this step's answer, see client_resync).'''
+    try:
+        return bool(select.select([C.so], [], [], 0)[0])
+    except (OSError, ValueError):
+        return False
+
+def perturb_from_env():
+    '''Spec 0038: Perturb from PERTURB_ENV, or None (not set / empty).'''
+    text= os.environ.get(PERTURB_ENV, '').strip()
+    if not text:
+        return None
+    try:
+        return Perturb(json.loads(text))
+    except ValueError as why:
+        print('Error: %s' % why)
+        sys.exit(-1)
+
 # ================ MAIN ================
 def main():
     """Run the team driver. Also called by torcs_jm_par.py (official entry point)."""
@@ -2859,13 +3012,30 @@ def main():
     logger= TelemetryLogger(C.logFile) if C.logFile else None
     if logger is not None:
         logger.params_note= params_src
+    pert= perturb_from_env()    # spec 0038: None unless fitness.py --perturb
+    if pert is not None:
+        print('perturb: %s' % json.dumps(pert.p, sort_keys=True))
+    resync= C.params['client_resync'] > 0.5
+    resyncs= 0                  # answers not sent by client_resync
     try:
         for step in range(C.maxSteps,0,-1):
             C.get_servers_input()
             t0= time.perf_counter()
-            drive_example(C)
+            if pert is None:
+                drive_example(C)
+            else:
+                S_true= C.S.d
+                C.S.d= pert.sense(S_true)
+                drive_example(C)
+                C.S.d= S_true
             t_drive= (time.perf_counter() - t0)*1000.0
-            C.respond_to_server()
+            if pert is not None:
+                if not pert.respond(C, resync):
+                    resyncs+= 1
+            elif resync and C.so is not None and server_waiting(C):
+                resyncs+= 1     # spec 0038: the server already moved on, this answer would be late
+            else:
+                C.respond_to_server()
             # After a server shutdown C.so is None and S.d is stale: skip it.
             if logger is not None and C.so is not None:
                 ds= C.__dict__.get('_drive_state', {})
@@ -2874,6 +3044,10 @@ def main():
         # Runs on normal end, server shutdown and Ctrl+C alike.
         if logger is not None:
             logger.close()
+        if resync or pert is not None:
+            print('client_resync: %d answers not sent (server already timed out)%s' % (
+                resyncs, '' if pert is None else '; perturb stalls %d, holds %d, timeout events %d, final delay %d'
+                % (pert.stalls, pert.holds, pert.lag_events, pert.lag)))
     C.shutdown()
 
 if __name__ == "__main__":
