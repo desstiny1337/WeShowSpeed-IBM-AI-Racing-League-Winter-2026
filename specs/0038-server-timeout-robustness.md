@@ -6,7 +6,7 @@
 | Автор   | Hlib                              |
 | Дата    | 2026-12-08                        |
 | Файлы   | `fitness.py`, `snakeoil3_gym.py`, `params/client_resync.json` (новый) |
-| Коммиты | (заполняет git-агент)             |
+| Коммиты | `0dc0919`                         |
 
 ## Запрос / мотивация
 Спека 0037: run21b — лучший набор CMA-ES на PERUN (FITNESS 3239.572), но у Hlib на официальном TORCS (Windows, SCR-патч)
