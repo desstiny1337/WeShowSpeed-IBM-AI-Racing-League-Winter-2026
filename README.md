@@ -175,6 +175,7 @@ Everything not written by our team is listed here.
 | vtorcs-RL-color | TORCS team, [giuse/vtorcs](https://github.com/giuse/vtorcs), RL patches from gym_torcs | GPL v2 (see [vtorcs-RL-color/COPYING](vtorcs-RL-color/COPYING)) | `vtorcs-RL-color/` (vendored, not modified by us) |
 | SCR server (`scr_server` robot) | Daniele Loiacono et al., Simulated Car Racing championship; package from [ibm-ai-racing/racing-league](https://github.com/ibm-ai-racing/racing-league) | GPL v2 or later | Simulator side; `hpc/scr_server.xml` is its config with all slots set to `car1-ow1` |
 | TORCS 1.3.7 | TORCS team, [fmirus/torcs-1.3.7](https://github.com/fmirus/torcs-1.3.7) | GPL v2 or later | Built inside the HPC container image (`hpc/torcs-env.def`), not stored in this repository |
+| TORCS track files (geometry) | Track authors named in each track file header (E. Espie, B. Wymann, C. Alexopoulos, C. Guionneau, C. Dimitrakakis and others), TORCS 1.3.7 | GPL v2 or later | `maps/track_maps.json`: centre-line lengths / curvatures / widths derived from the track files by `tools/build_track_maps.py` (authors per track in the file) |
 
 ## Python libraries
 
