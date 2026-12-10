@@ -336,8 +336,8 @@ DEFAULT_PARAMS= {
     # repeated). So a newer sensor packet already waiting when the answer is ready means the server
     # timed out: that answer would be applied one step late, and every later one too. > 0.5 -> such an
     # answer is not sent, the next one reaches the server in time (one repeated action, no lasting
-    # delay). Without timeouts nothing changes. 0 -> off (as before).
-    'client_resync': 0.0,
+    # delay). Without timeouts nothing changes. 0 -> off (before spec 0039). On since spec 0039.
+    'client_resync': 1.0,
     # -- Track map database (spec 0030, needs map_on). maps/track_maps.json (next to
     #    this file, built by tools/build_track_maps.py from the TORCS track files) holds
     #    the centre-line curvature of every TORCS track. On lap 1 the curvature samples
