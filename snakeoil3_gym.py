@@ -61,6 +61,9 @@ import time
 import csv
 import json
 import math
+import bisect
+import random
+import select
 PI= 3.14159265359
 
 data_size = 2**17
@@ -83,16 +86,19 @@ GEAR_LEARN_MIN_STEPS= 10     # Learn a ratio only after this many steps in the s
 GEAR_LEARN_MIN_SPEED= 20.0   # km/h, learn a ratio only above this speed.
 GEAR_LEARN_RATE= 0.2         # Weight of a new sample in the ratio's running average.
 
-# == Driver parameters (spec 0008; values from CMA-ES run16, spec 0028) ==
+# == Driver parameters (spec 0008; values from CMA-ES run22b, spec 0040) ==
 # Every tunable number of drive_example() lives here. Override any subset with
-# --params <file.json>. params/run16_best.json = these values: the reactive part
-# (lap 1) is run7b (spec 0022), the track map / planned line / path tracking of
-# laps 2+ (specs 0024, 0026, 0027) are on. run7b_best.json, run4_best.json and
-# run3_best.json = previous defaults (specs 0022, 0018, 0015); params/default.json =
+# --params <file.json>. params/run22b_best.json = these values (+ client_resync 1, spec 0039):
+# the reactive part is run7b (spec 0022); the track map / planned line / path tracking (specs 0024,
+# 0026, 0027, 0029, 0033) are on, the stored track map database (spec 0030,
+# map_db 2) drives the plan from lap 1 once the track is recognised, the
+# vertical profile caps of the recognised track (spec 0032) and the low-speed grip model (spec 0036) are on.
+# run20b_best.json, run19a_best.json, run18a_best.json, run16_best.json, run7b_best.json, run4_best.json and
+# run3_best.json = previous defaults (specs 0035, 0034, 0031, 0028, 0022, 0018, 0015); params/default.json =
 # the hand-tuned spec 0008 baseline (training reference). Units: speeds km/h, distances m.
 DEFAULT_PARAMS= {
     # -- Target speed from the track range finders --
-    'v_max': 300.0,             # km/h, upper clamp of the target speed.
+    'v_max': 331.56478015209103,             # km/h, upper clamp of the target speed.
     'v_min': 50.0,              # km/h, lower clamp of the target speed while on track.
     'v_corner': 128.2933368265846,           # km/h, speed we want to have when reaching the obstacle seen ahead.
     'decel': 25.761947644520596,              # m/s^2, assumed braking deceleration in v^2 = v_corner^2 + 2*decel*d.
@@ -105,11 +111,11 @@ DEFAULT_PARAMS= {
     'brake_hyst': 2.0,          # km/h, dead band above target before braking starts.
     'wheel_radius_front': 0.3024,  # m, car1-ow1 front wheel (12" rim + 150 mm tyre).
     'wheel_radius_rear': 0.3151,   # m, car1-ow1 rear wheel (13" rim + 150 mm tyre).
-    'abs_slip': 0.07657556655466558,           # ABS: wheel slip (v_car - v_wheel)/v_car above which brake is reduced.
-    'abs_gain': 5.816066291045122,          # ABS: brake *= 1 - abs_gain*(slip - abs_slip), clipped to 0..1.
+    'abs_slip': 0.072762380563125,           # ABS: wheel slip (v_car - v_wheel)/v_car above which brake is reduced.
+    'abs_gain': 4.278160793422327,          # ABS: brake *= 1 - abs_gain*(slip - abs_slip), clipped to 0..1.
     'abs_min_speed': 10.0,      # km/h, ABS is off below this speed.
-    'tcs_slip': 0.1143934200389853,           # TCS: rear slip (v_wheel - v_car)/v_car above which throttle is reduced.
-    'tcs_gain': 5.352752730028759,          # TCS: accel *= 1 - tcs_gain*(slip - tcs_slip), clipped to 0..1.
+    'tcs_slip': 0.06622376987066825,           # TCS: rear slip (v_wheel - v_car)/v_car above which throttle is reduced.
+    'tcs_gain': 6.072051532427891,          # TCS: accel *= 1 - tcs_gain*(slip - tcs_slip), clipped to 0..1.
     'tcs_min_speed': 10.0,      # km/h, TCS is off below this speed (lets the car launch).
     # -- Steering (steer > 0 = left) --
     'steer_angle_gain': 1.5969074150131277,  # steer per rad of 'angle' (old value 15/PI).
@@ -189,14 +195,14 @@ DEFAULT_PARAMS= {
     #    line_pos moves by at most line_rate per step. line_out = line_in =
     #    line_exit = 0 -> line_pos = 0 (off, the driver is unchanged). On since spec 0028
     #    (also on lap 1; line_lead/rate/max/r_max/exit_len are shared with the map line). --
-    'line_out': 0.20076249821441478,            # target |trackPos| on the outside before the corner.
-    'line_in': 0.03534843427206388,             # target |trackPos| on the inside (apex) in the arc.
-    'line_exit': 0.06793233545543964,           # target |trackPos| on the outside after the arc.
-    'line_lead': 51.51803126515089,          # m, approach phase starts this far before the corner start.
-    'line_exit_len': 46.74494617508325,      # m driven after the arc that keep the exit target.
-    'line_rate': 0.07447260271308219,          # max change of line_pos per step (0.02 -> 1.0 per second).
-    'line_max': 0.9155330036341656,            # upper clamp of |target|.
-    'line_r_max': 522.6635567242786,        # m, only corners tighter than this get a line.
+    'line_out': 0.6410745103547995,            # target |trackPos| on the outside before the corner.
+    'line_in': -0.12700644238791226,             # target |trackPos| on the inside (apex) in the arc.
+    'line_exit': 0.3129857632324395,           # target |trackPos| on the outside after the arc.
+    'line_lead': 55.553706831021124,          # m, approach phase starts this far before the corner start.
+    'line_exit_len': 1.0355788182267158,      # m driven after the arc that keep the exit target.
+    'line_rate': 0.056088095129283165,          # max change of line_pos per step (0.02 -> 1.0 per second).
+    'line_max': 0.7879405341280432,            # upper clamp of |target|.
+    'line_r_max': 656.4442492708384,        # m, only corners tighter than this get a line.
     # -- Track map and planned speed / line (spec 0026). Every step the range
     #    finders give the centre-line curvature kappa (1/m, > 0 = left) a few
     #    metres ahead; it is averaged into bins of distFromStart. From the second
@@ -208,31 +214,31 @@ DEFAULT_PARAMS= {
     #    reactive - map_below .. reactive + map_margin (reactive = spec 0008/0020 target).
     #    map_on <= 0.5 -> off (nothing runs, the driver is unchanged). On since spec 0028. --
     'map_on': 1.0,              # > 0.5 -> map + plan on (float so CMA-ES can toggle it).
-    'map_mu': 32.800991004818556,             # m/s^2, lateral grip at zero speed in the planned corner speed.
-    'map_aero': 0.0020825293912920292,            # 1/m, grip growth with v^2 (downforce): a_lat = map_mu + map_aero*v^2.
+    'map_mu': 21.605415926890025,             # m/s^2, lateral grip at zero speed in the planned corner speed.
+    'map_aero': 7.5007466980601036e-06,            # 1/m, grip growth with v^2 (downforce): a_lat = map_mu + map_aero*v^2.
     'map_bin': 2.5,             # m, length of one map bin along distFromStart.
-    'map_smooth': 6.911519946318482,          # m, moving-average window over the curvature bins (0 = none).
-    'map_peak': 5.892247573200767,            # m, corner limit of a bin uses the max |kappa| of the bins within +-this
+    'map_smooth': 2.7881539704762197,          # m, moving-average window over the curvature bins (0 = none).
+    'map_peak': 2.638159630624688,            # m, corner limit of a bin uses the max |kappa| of the bins within +-this
                                 # (the samples still blur an arc start / end by a few metres).
-    'map_live_tol': 0.8439581464137514,        # laps 2+: a curvature sample seen now that is tighter than the plan's
+    'map_live_tol': 0.0880465937710444,        # laps 2+: a curvature sample seen now that is tighter than the plan's
                                 # curvature there by more than this fraction -> brake for it
                                 # (min of plan and live speed); >= MAP_LIVE_OFF -> no live check.
-    'map_lead': 1.806990580869046,            # m, the plan is read this far ahead of the car.
-    'map_margin': 92.15783273136974,         # km/h, planned target may exceed the reactive target by at most this.
-    'map_below': 3.0791183465244387,         # km/h, planned target may be below the reactive target by at most this.
+    'map_lead': 0.14574694755408227,            # m, the plan is read this far ahead of the car.
+    'map_margin': 67.07012181555112,         # km/h, planned target may exceed the reactive target by at most this.
+    'map_below': 8.533186805168777,         # km/h, planned target may be below the reactive target by at most this.
     'map_accel': 0.0,           # m/s^2, forward (acceleration) pass of the plan; <= 0 -> no forward pass.
-    'map_learn_up': 0.04971050282664859,       # per lap, grip factor *= 1 + this where the car was clean at the planned limit.
-    'map_learn_down': 0.036261840997403295,     # per lap, grip factor *= 1 - this around a slip / edge / damage event.
-    'map_learn_win': 5.575424786243383,      # m, bins within +-this of an event get the lower grip factor.
-    'map_slip_beta': 18.57957647805421,      # deg, |slip angle beta| above this is an event for the grip factor.
-    'map_edge_pos': 0.9414825969281106,        # |trackPos| above this is an event for the grip factor.
+    'map_learn_up': 0.034890847139014546,       # per lap, grip factor *= 1 + this where the car was clean at the planned limit.
+    'map_learn_down': 0.039439346230682334,     # per lap, grip factor *= 1 - this around a slip / edge / damage event.
+    'map_learn_win': 88.72889344784144,      # m, bins within +-this of an event get the lower grip factor.
+    'map_slip_beta': 4.947093291531129,      # deg, |slip angle beta| above this is an event for the grip factor.
+    'map_edge_pos': 0.9895038652776846,        # |trackPos| above this is an event for the grip factor.
     # Racing line from the map: corners = runs of bins with |kappa| > 1/line_r_max;
     # line_lead m before -> -turn*map_line_out, turn-in -> apex (max |kappa|) ->
     # +turn*map_line_in, arc end -> -turn*map_line_exit for line_exit_len m.
     # Clamp/rate as in spec 0024 (line_max, edge_pos, line_rate). All 0 -> no map line.
-    'map_line_out': 0.23719388251184892,        # target |trackPos| on the outside before turn-in.
-    'map_line_in': 0.2900352349811154,         # target |trackPos| on the inside at the apex.
-    'map_line_exit': -0.06877287152224823,       # target |trackPos| on the outside after the arc.
+    'map_line_out': 0.4603550330868729,        # target |trackPos| on the outside before turn-in.
+    'map_line_in': 0.06310782418312694,         # target |trackPos| on the inside at the apex.
+    'map_line_exit': 0.2837359731315426,       # target |trackPos| on the outside after the arc.
     # -- Planned line + path tracking (spec 0027, needs map_on). With a plan
     #    (laps 2+) a minimum-curvature line is fitted inside the mapped track
     #    (path_line()), its speed profile comes from a speed-dependent grip model
@@ -245,33 +251,124 @@ DEFAULT_PARAMS= {
     #    path_margin/grip/ldt/us/err_max/exit: tuned in TORCS (spec 0027, PERUN quick runs),
     #    best with map_margin 10 and map_below 5. On since spec 0028 (values from run16). --
     'path_on': 1.0,             # > 0.5 -> line + path tracking on (only with map_on > 0.5).
-    'path_margin': 3.169509047880674,         # m, the line keeps this far from each track edge (car centre).
-    'path_a0': 6.512009556275197,             # m/s^2, lateral grip at zero speed (measured 8 + 0.014*v^2).
-    'path_a2': 0.018488878920144534,           # 1/m, lateral grip growth with v^2 (downforce).
-    'path_amax': 47.08793855775807,          # m/s^2, cap of the lateral grip (no data above 160 km/h).
-    'path_grip': 0.7132205567611901,          # multiplier of the lateral grip model (safety / CMA-ES knob).
-    'path_b0': 29.397109571694365,            # m/s^2, braking deceleration at zero speed.
-    'path_b2': 0.007961293307493792,           # 1/m, braking deceleration growth with v^2.
-    'path_bmax': 20.240144738600907,          # m/s^2, cap of the braking deceleration.
-    'path_ellipse': 0.5994344483234427,        # 0..1, braking in a corner uses 1 - e + e*sqrt(1 - (a_lat/a_max)^2) of b(v).
+    'path_margin': 2.2895520490697083,         # m, the line keeps this far from each track edge (car centre).
+    'path_a0': 4.731179194251773,             # m/s^2, lateral grip at zero speed (measured 8 + 0.014*v^2).
+    'path_a2': 0.01953790530467099,           # 1/m, lateral grip growth with v^2 (downforce); corners gentler than
+                                # |kappa| = path_grip*path_a2 are limited only by path_amax (R > 76 m at run16 values).
+    'path_amax': 55.03384452126225,          # m/s^2, cap of the lateral grip (no data above 160 km/h).
+    'path_grip': 0.7030870710336911,          # multiplier of the lateral grip model (safety / CMA-ES knob, search 0.5-1.5).
+    'path_b0': 36.615936769606606,            # m/s^2, braking deceleration at zero speed (search 6-40).
+    'path_b2': 0.0031309427336344295,           # 1/m, braking deceleration growth with v^2.
+    'path_bmax': 25.909377050518543,          # m/s^2, cap of the braking deceleration (search 10-60; with
+                                # path_b0 > path_bmax, as in run16, the plan brakes at a constant path_bmax).
+    'path_ellipse': 0.8798657940998814,        # 0..1, braking in a corner uses 1 - e + e*sqrt(1 - (a_lat/a_max)^2) of b(v).
     'path_acc0': 0.0,           # m/s^2, forward (traction) pass: a = min(path_acc0, path_power/v) - drag;
                                 # <= 0 -> no forward pass (the target is a limit, the car accelerates anyway).
     'path_power': 400.0,        # W/kg (m^2/s^3), power / mass of the traction model.
-    'path_ld0': 10.417661883060244,            # m, pure-pursuit look-ahead at zero speed.
-    'path_ldt': 0.34350464679525566,            # s, look-ahead grows by this times the speed (m/s).
-    'path_ff': 0.7658458112693627,             # weight of the planned-curvature feed-forward (0 = plain pure pursuit).
-    'path_ff_t': 0.1634802247849303,           # s, the feed-forward curvature is read this far ahead (speed * this).
-    'path_us': 0.002865420667668305,           # rad per m/s^2 of lateral acceleration added to the wheel angle (understeer).
-    'path_slip': 0.0640811647037148,           # rad added to the wheel angle at the lateral grip limit of the model
+    'path_ld0': 17.651685464291667,            # m, pure-pursuit look-ahead at zero speed.
+    'path_ldt': 0.1767173430363514,            # s, look-ahead grows by this times the speed (m/s).
+    'path_ff': 0.9493853765712972,             # weight of the planned-curvature feed-forward (0 = plain pure pursuit).
+    'path_ff_t': 0.10001517583344627,           # s, the feed-forward curvature is read this far ahead (speed * this).
+    'path_us': 0.0035115911357348458,           # rad per m/s^2 of lateral acceleration added to the wheel angle (understeer).
+    'path_slip': 0.04221291660687177,           # rad added to the wheel angle at the lateral grip limit of the model
                                 # (times v^2*k / a(v), clipped to +-1.5): tyre slip angle.
-    'path_err_max': 7.990152555152606,        # m, the tracked lateral error is capped at this: a larger offset of the
+    'path_err_max': 10.237536854911124,        # m, the tracked lateral error is capped at this: a larger offset of the
                                 # car from the line becomes a line offset that fades over path_blend
-                                # (a small cap hides the error from the steering: 1 m lost the car in TORCS).
-    'path_blend': 48.82144475824907,         # m, distance over which an offset to the line fades (e^-1): joining
+                                # (a small cap hides the error from the steering: 1 m lost the car in TORCS;
+                                # search 0.5-12).
+    'path_blend': 46.38973472296083,         # m, distance over which an offset to the line fades (e^-1): joining
                                 # the line on lap 2, after a slide, when a new plan replaces the old one.
-    'path_exit': 0.40225095647901127,           # throttle *= 1 - path_exit*(1 - sqrt(1 - r^2)) on the line, r = lateral
+    'path_exit': 0.07802165775358025,           # throttle *= 1 - path_exit*(1 - sqrt(1 - r^2)) on the line, r = lateral
                                 # grip used on the planned curve (friction ellipse; 0 = off: in TORCS it
                                 # left the car coasting through long corners).
+    # -- Path tracking v2 (spec 0029, only while following the planned line). The
+    #    defaults are neutral (the driver is exactly run16). e = lateral error to the
+    #    commanded line (m, > 0 = car left of it), he = heading error (rad, > 0 = car
+    #    points left of it), v in m/s. --
+    # Steering feedback (Stanley-like, on top of the pure pursuit, whose own pull-back
+    # is weak: ~2*e/Ld^2, 0.7 deg of wheel for 2 m at Ld 30 m):
+    # wheel angle -= atan(path_fb_e*e / (v + PATH_FB_V0)) + path_fb_h*he. 0 -> off.
+    'path_fb_e': 0.024200734762093994,           # 1/s, lateral error gain (Stanley k).
+    'path_fb_h': 0.33812279245546734,           # heading error gain (wheel rad per rad).
+    'path_steer_max': -0.036231097721256045,      # rad, wheel angle kept within this of the angle of the planned curvature at
+                                # the car (atan(wheelbase*k) + path_us*v^2*k): no lock past the tyre peak. <= 0 -> off.
+    # Error speed limiter: ep = e + v*sin(he)*path_err_t (predicted error), times
+    # path_err_in if it is to the inside of the planned curve; |ep| > path_err_slow ->
+    # target <= max(SLIP_MIN_SPEED, speedX - path_err_drop*(|ep| - path_err_slow)).
+    # path_err_drop <= 0 -> off.
+    'path_err_slow': 4.181846227387139,       # m, error above which the car slows down.
+    'path_err_drop': -2.3798786342733074,       # km/h below the current speed per m of error over path_err_slow.
+    'path_err_t': 0.23994983881488047,          # s, the error is predicted this far ahead from the heading error.
+    'path_err_in': 0.7754338658332393,         # weight of an error to the inside of the planned curve (0 = only outside counts).
+    # Braking toward slow corners of the plan: the reactive floor of the target
+    # (reactive - map_below) let the car reach hairpins 20-37 km/h above the plan.
+    'path_brake_t': 0.009440970915654918,        # s, the plan speed is also read v*this ahead (min of both: brakes earlier,
+                                # does not accelerate earlier); also the reaction time of the check below.
+    'path_chk_b': -2.308307493160728,          # m/s^2, brake check: for every plan bin ahead within the braking distance
+                                # (d m ahead, speed v_c) target <= sqrt((v_c + path_chk_margin)^2 +
+                                # 2*path_chk_b*max(0, d - v*path_brake_t)), applied after the reactive
+                                # floor (it overrides it; d = 0 -> plan + margin here). <= 0 -> off.
+    'path_chk_margin': 23.14051343859212,     # km/h, the car may be this much faster than the plan at any point.
+    # -- Path tracking accuracy (spec 0033). Logs of 15 tracks: the car runs 1.5-2 m
+    #    inside the planned line in corners: path_us + path_slip add ~1 deg more wheel than
+    #    the tyres need and the pull-back of the pure pursuit (~2*e/Ld^2, Ld ~ 33 m) is weak.
+    #    Neutral values: path_ld_k 0, path_ub_rate 0 (off). On since spec 0035. --
+    'path_ld_k': -40.70528247458511,           # m, look-ahead in corners: Ld /= 1 + path_ld_k*|k|, k = largest planned
+                                # curvature between the car and Ld ahead (>= PATH_LD_MIN). 0 -> off.
+    'path_ub_rate': -4.7772773954706234e-05,        # rad/(m/s^2) per m*s: online correction ub of the understeer term, wheel angle
+                                # -= ub*v^2*k (k = planned curvature at the car); ub grows with the error to the
+                                # inside of planned corners (weighted by v^2*|k| / PATH_UB_AREF), shrinks with
+                                # the error to the outside, kept over laps. 0 -> off.
+    'path_ub_max': 0.005078640295707625,       # rad/(m/s^2), |ub| cap.
+    # -- Low-speed grip of the plan (spec 0036). Logs of 20 tracks: in corners below 120 km/h the car
+    #    holds 25-27 m/s^2 (p98) where the plan's model gives 4-13, so the plan was 40-50 % too slow
+    #    there (the reactive floor hid it). Second grip model ("mechanical + aero", times the grip
+    #    factor f only): the plan uses max(path_grip*f*min(a0 + a2*v^2, amax), f*min(path_mech +
+    #    path_mech2*v^2, amax)) in the corner speed, the braking ellipse, the exit throttle and the
+    #    slip term of the steering. Neutral: path_mech 0, path_mech2 0 (off). --
+    'path_mech': 11.130962200820814,           # m/s^2, lateral grip of the second model at zero speed (0 -> off).
+    'path_mech2': 0.008374434972853602,          # 1/m, its growth with v^2.
+    # TCS rise limit (spec 0036): after a TCS cut the throttle rises by at most tcs_rate per step
+    # (logs: in 1st gear the cut and full throttle alternate every step, slip 0.03 <-> 0.24). >= 1 -> off.
+    'tcs_rate': 0.5482143409976974,
+    # Re-sync after a server timeout (spec 0038, not a driving parameter): the server sends the next
+    # sensors only after it has read an answer or given up waiting (timeout: the previous action is
+    # repeated). So a newer sensor packet already waiting when the answer is ready means the server
+    # timed out: that answer would be applied one step late, and every later one too. > 0.5 -> such an
+    # answer is not sent, the next one reaches the server in time (one repeated action, no lasting
+    # delay). Without timeouts nothing changes. 0 -> off (before spec 0039). On since spec 0039.
+    'client_resync': 1.0,
+    # -- Track map database (spec 0030, needs map_on). maps/track_maps.json (next to
+    #    this file, built by tools/build_track_maps.py from the TORCS track files) holds
+    #    the centre-line curvature of every TORCS track. On lap 1 the curvature samples
+    #    of the range finders (map_add()) are compared with every track of the file at
+    #    the same distFromStart (and the lap length at the start line must match); once
+    #    one track fits clearly better, the plan (speed + line, specs 0026/0027) is made
+    #    from its exact map, so it is used from lap 1 instead of lap 2. The fit keeps
+    #    being checked; a mismatch drops the database plan (the driver is as before).
+    #    map_db <= 0.5 -> off (nothing runs, the driver is unchanged). --
+    'map_db': 2.0,              # > 0.5 -> recognise the track; > 1.5 -> plan from the database on every lap
+                                # (else lap 1 only: laps 2+ use the driver's own map, the database
+                                # plan only if the own map gives no plan).
+    'map_db_dist': 103.07645204036493,       # m driven after the start line before the track is decided.
+    'map_db_tol': 0.029834442791283583,         # rad, RMS heading error of a sample (curvature * span) that still counts as
+                                # a fit; MAPDB_FAIL_K times this over a MAPDB_WIN m window -> mismatch.
+    'map_db_grip': 0.8713217477253279,         # grip factor of plans from the database map (times the learned factor f):
+                                # the exact map has sharper short arcs than the own map the plan
+                                # parameters were tuned on, < 1 slows its corners down.
+    # -- Spec 0032 (neutral values: learn_plan_w 1, map_vert_a/crest/lead 0 = run18a). On since spec 0034. --
+    # Learned caps (spec 0020) while following the planned line: v_target -=
+    # learn_plan_w*(v_target - v_learn) if v_learn is lower (1 = full cap, as before; 0 = ignored).
+    'learn_plan_w': 0.9522812691507985,
+    # Vertical profile of the recognised track (database 'z', spec 0032): vertical curvature
+    # kv = (z(s+w) - 2 z(s) + z(s-w)) / w^2 (w = map_vert_w, > 0 = sag / dip, < 0 = crest) of the
+    # centre line; in a sag v^2*kv <= map_vert_a (the suspension bottoms out: SimCarCollideZ
+    # damage), on a crest v^2*|kv| <= map_vert_crest (the car takes off), approached with
+    # braking_speed(). Only while the recognised database track fits and a plan is in use. 0 -> off.
+    'map_vert_a': 56.64020665592061,          # m/s^2, highest vertical acceleration allowed in a sag (0 = off).
+    'map_vert_crest': 27.364936153379688,      # m/s^2, highest downward acceleration allowed over a crest (0 = off).
+    'map_vert_w': 2.0047524350217176,          # m, half width of the second difference of z (TORCS profile steps are 2-20 m).
+    'map_vert_lead': 51.2941865979914,       # m, the cap speed is reached this far before the capped bin (braking done before it).
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -341,6 +438,66 @@ PATH_STEER_LOCK= math.radians(21.0)  # rad, car1-ow1 front wheel angle at steer 
 PATH_DRAG= 0.0003          # 1/m, aero drag / mass (Cx 0.32) in the forward pass: a_drag = this * v^2.
 PATH_ELLIPSE_MIN= 0.1      # braking left at the lateral limit (fraction of b(v)) whatever path_ellipse.
 PATH_MIN_SPEED= 10.0       # km/h, below this the reactive steering is used.
+
+# == Path tracking v2 (spec 0029) ==
+PATH_FB_V0= 5.0            # m/s added to the speed in the Stanley term (finite gain when slow).
+PATH_IN_KMIN= 0.002        # 1/m, planned curvature below this (R > 500 m) has no inside / outside.
+PATH_CHK_AHEAD= 400.0      # m, plan bins farther ahead than this are not checked (> braking from 300 km/h).
+PATH_LD_MIN= 4.0           # m, shortest pure-pursuit look-ahead of path_ld_k (spec 0033).
+PATH_UB_AREF= 10.0         # m/s^2, lateral acceleration of weight 1 in the path_ub_rate update (spec 0033).
+PATH_UB_WMAX= 3.0          # cap of that weight.
+PATH_UB_EMAX= 2.0          # m, lateral error is clipped to +-this in the update (slides do not dominate).
+
+# == Track map database (spec 0030, used only when map_on and map_db > 0.5) ==
+MAPDB_FILE= os.path.join(os.path.dirname(os.path.abspath(__file__)), 'maps', 'track_maps.json')
+MAPDB_LEN_TOL= 3.0         # m, lap length at the start line (largest distFromStart) must be within this of
+                           # the candidate's length; before the line distFromStart <= length + this.
+MAPDB_SPAN_MIN= 5.0        # m, shorter curvature samples are not scored (heading of short chords is noise).
+MAPDB_RES_CLIP= 0.1        # rad, |heading error| of one sample is clipped to this (a bad ray costs little).
+MAPDB_MIN_N= 100           # int, samples needed before a candidate can be chosen or a window judged.
+MAPDB_RATIO= 2.0           # the best candidate's RMS must be below the second best's / this.
+MAPDB_TURN_MIN= 0.5        # rad, the best candidate must have turned this much (sum of |heading change|)
+                           # from the start line to the car before it is taken: on straights every map fits.
+MAPDB_TURN_GIVEUP= 2.0     # rad turned by the best candidate without a clear winner -> give up.
+MAPDB_WIN= 200.0           # m of distRaced per window of the running fit check after recognition.
+MAPDB_FAIL_K= 2.0          # window RMS > this * map_db_tol -> the database map does not fit: dropped.
+MAPDB_NO_PLAN= ('dirt/',)  # recognised but no database plan: loose surface (friction 0.75-0.9 against
+                           # 1.0-1.25 on road tracks), the plan's grip model is for asphalt.
+MAPDB_LEN_MAX= 10000.0     # m, no database plan on longer tracks (spring 22 km: the spec 0026 part of
+                           # the plan, map_plan(), takes ~25 ms in one step -> server timeouts).
+MAPDB= None                # database loaded by mapdb_load() (dict name -> track), {} = none.
+
+# == Vertical profile (spec 0032, used only when map_vert_a or map_vert_crest > 0) ==
+MAP_VERT_AHEAD= 300.0      # m, vertical speed caps farther ahead than this are ignored (as LEARN_LOOKAHEAD).
+MAP_VERT_KMIN= 2e-4        # 1/m, |vertical curvature| below this (R > 5 km) gets no cap.
+
+# == Test conditions for robustness evaluation (spec 0038) ==
+# Off unless this environment variable holds a JSON object (fitness.py --perturb sets it for the
+# driver process); the race driver never sets it. Keys and neutral values: PERTURB_KEYS.
+PERTURB_ENV= 'SNAKEOIL_PERTURB'
+PERTURB_KEYS= {
+    'seed': 0,          # int, random seed (the run stays deterministic for a given seed).
+    'delay': 0,         # int steps, extra delay of the sent action from step delay_from on (the client
+                        # one step behind after a server timeout: the late answer waits in the UDP queue).
+    'delay_from': 0,    # int, step (0 = first sensor packet = first --log row) where the delay starts;
+                        # at that step the server repeats the previous action (as after a timeout).
+    'lag_p': 0.0,       # probability per step of a server timeout: the previous action is repeated and
+                        # the delay grows by one step, up to lag_max (random timeouts).
+    'lag_max': 1,       # int steps, largest delay from lag_p events.
+    'noise_angle': 0.0, # rad, std of the gaussian noise on 'angle'.
+    'noise_tpos': 0.0,  # std of the gaussian noise on 'trackPos' (1 = half the track width).
+    'noise_speed': 0.0, # km/h, std of the gaussian noise on speedX and speedY.
+    'noise_track': 0.0, # relative std of the range finders (SCR noisy mode: 0.1), rays < 0 untouched.
+    'steer_scale': 1.0, # sent steer = clip(steer*steer_scale, -1, 1) (steering gain different from the model).
+    'hold_p': 0.0,      # probability per step that the server keeps the previous action for hold_n steps
+                        # (a client hiccup with client_resync: answers dropped, no lasting delay).
+    'hold_n': 8,        # int steps of such a hold.
+    'stall_p': 0.0,     # probability per step that the client stalls stall_s before answering: real
+                        # server timeouts (the server waits ~10 ms on PERUN, a 0.15 s stall = 14-15 of them).
+    'stall_at': -1,     # int, step with one such stall (-1 = none).
+    'stall_s': 0.15,    # s, length of a stall.
+}
+
 def load_params(path):
     '''Load a JSON object from `path` and return DEFAULT_PARAMS overridden by
     it. Raises ValueError on unreadable file, unknown keys or non-numbers.'''
@@ -853,8 +1010,14 @@ class TelemetryLogger():
     # Spec 0027: path tracking diagnostics, empty unless the driver follows a planned line
     # (path_active 0 = a line exists but the reactive steering is used this step).
     PATH_COLUMNS= ['path_active', 'path_line_pos', 'path_err', 'path_head_err', 'path_ld',
-                   'path_v_plan', 'path_kappa']
+                   'path_v_plan', 'path_kappa',
+                   'path_v_target']  # spec 0029: final target speed (km/h)
     columns= columns + PATH_COLUMNS
+    # Spec 0030: track map database (state -1 off / 0 search / 1 build / 2 on, recognised
+    # track, RMS heading error of the samples, candidates left; empty when map_db is off)
+    # and the time spent in drive_example() this step (ms).
+    MAPDB_COLUMNS= ['mapdb_state', 'mapdb_track', 'mapdb_rms', 'mapdb_cands', 'drive_ms']
+    columns= columns + MAPDB_COLUMNS
 
     def __init__(self, path):
         self.path= path
@@ -879,9 +1042,10 @@ class TelemetryLogger():
         self.laps= []               # Completed lap times, s.
         self.params_note= None      # Optional one-line driver params description.
 
-    def log(self, S, R, diag=None):
+    def log(self, S, R, diag=None, extra=None):
         '''S = server state dict (c.S.d), R = driver action dict (c.R.d),
-        diag = spec 0027 path diagnostics tuple (PATH_COLUMNS order, may be shorter) or None.'''
+        diag = spec 0027 path diagnostics tuple (PATH_COLUMNS order, may be shorter) or None,
+        extra = spec 0030 tuple (MAPDB_COLUMNS order, may be shorter) or None.'''
         self.steps+= 1
         track= S.get('track')
         if type(track) is list and len(track) > LOG_TRACK_AHEAD_IDX:
@@ -908,7 +1072,9 @@ class TelemetryLogger():
                          R.get('brake', ''), R.get('gear', ''),
                          S.get('z', ''), S.get('speedZ', '')] + rays
                         + [('%.4g' % x if isinstance(x, float) else x) for x in (diag or ())]
-                        + [''] * (len(self.PATH_COLUMNS) - len(diag or ())))
+                        + [''] * (len(self.PATH_COLUMNS) - len(diag or ()))
+                        + [('%.4g' % x if isinstance(x, float) else x) for x in (extra or ())]
+                        + [''] * (len(self.MAPDB_COLUMNS) - len(extra or ())))
         if self.steps % LOG_FLUSH_EVERY == 0:
             self.f.flush()
         # -- Summary bookkeeping --
@@ -1533,19 +1699,31 @@ def path_menger(ax, ay, bx, by, cx, cy):
 
 def path_alat(P, v, f):
     '''Spec 0027: lateral grip (m/s^2) at speed v (m/s) with grip factor f:
-    f*path_grip*min(path_a0 + path_a2*v^2, path_amax).'''
-    return f*P['path_grip']*min(P['path_a0'] + P['path_a2']*v*v, P['path_amax'])
+    f*path_grip*min(path_a0 + path_a2*v^2, path_amax); spec 0036: at least
+    f*min(path_mech + path_mech2*v^2, path_amax).'''
+    a= f*P['path_grip']*min(P['path_a0'] + P['path_a2']*v*v, P['path_amax'])
+    if P['path_mech'] > 0 or P['path_mech2'] > 0:
+        a= max(a, f*min(P['path_mech'] + P['path_mech2']*v*v, P['path_amax']))
+    return a
+
+def path_v2(g, a0, a2, amax, k):
+    '''Spec 0027: v^2 (m^2/s^2) with v^2*k = g*min(a0 + a2*v^2, amax), k > 0:
+    min(g*amax / k, g*a0 / (k - g*a2)) (second term only if k > g*a2).'''
+    v2= g*amax / k
+    den= k - g*a2
+    if den > 0.0:
+        v2= min(v2, g*a0 / den)
+    return v2
 
 def path_vlim(P, k, f):
     '''Spec 0027: highest speed (m/s) on a path of curvature k (1/m) with the
-    lateral grip of path_alat(): v^2*|k| = g*min(a0 + a2*v^2, amax), g = f*path_grip,
-    so v^2 = min(g*amax / |k|, g*a0 / (|k| - g*a2)) (second term only if |k| > g*a2).'''
-    g= f*P['path_grip']
+    lateral grip of path_alat(): v^2*|k| = g*min(a0 + a2*v^2, amax), g = f*path_grip
+    (path_v2()). Spec 0036: with the second model the larger of both speeds (the
+    grip is the max of both models, so its feasible speeds are the union).'''
     k= max(abs(k), MAP_KAPPA_EPS)
-    v2= g*P['path_amax'] / k
-    den= k - g*P['path_a2']
-    if den > 0.0:
-        v2= min(v2, g*P['path_a0'] / den)
+    v2= path_v2(f*P['path_grip'], P['path_a0'], P['path_a2'], P['path_amax'], k)
+    if P['path_mech'] > 0 or P['path_mech2'] > 0:
+        v2= max(v2, path_v2(f, P['path_mech'], P['path_mech2'], P['path_amax'], k))
     return math.sqrt(max(0.0, v2))
 
 def path_run(gen):
@@ -1664,6 +1842,31 @@ def map_plan_job(M, P, width):
         v, bind, line, path= res
         plan= dict(plan, v=[x*3.6 for x in v], bind=bind, line=line, path=path)
     return plan
+
+def path_check_speed(P, plan, dfs, speed):
+    '''Spec 0029: highest speed (km/h) from which the car still brakes down to
+    the planned speed + path_chk_margin at every bin ahead (d m ahead, planned
+    v_c) with path_chk_b after a reaction distance r = v*path_brake_t:
+    min over d of sqrt((v_c + path_chk_margin)^2 + 2*path_chk_b*max(0, d - r)).
+    Bins up to the braking distance from the current speed (+ r, at most
+    PATH_CHK_AHEAD) are checked; d = 0 gives the plan here + margin.'''
+    vk, N, binw, L= plan['v'], plan['n'], plan['binw'], plan['len']
+    v= max(0.0, speed) / 3.6
+    b= P['path_chk_b']
+    react= v*max(0.0, P['path_brake_t'])
+    margin= P['path_chk_margin'] / 3.6
+    ahead= min(PATH_CHK_AHEAD, react + v*v / (2.0*b) + binw)
+    s= dfs % L
+    b0= min(N - 1, int(s // binw))
+    best= None
+    for j in range(int(ahead // binw) + 2):
+        q= (b0 + j) % N
+        d= max(0.0, (q*binw + 0.5*binw - s) % L if j else 0.0)
+        vc= max(0.0, vk[q] / 3.6 + margin)
+        x= vc*vc + 2.0*b*max(0.0, d - react)
+        if best is None or x < best:
+            best= x
+    return math.sqrt(best)*3.6
 
 def path_plan_gen(ks, N, binw, L, last, width, P, f_of):
     '''Spec 0027 (generator: yields about every PATH_WORK_STEP units of work, so
@@ -1843,7 +2046,9 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed):
     v*path_ff_t) - k_ref), k_ref = the same pursuit from the line itself at s
     (on the line k = the planned curvature, no corner cutting; off it the
     pursuit difference pulls back). Wheel angle delta = atan(PATH_WHEELBASE*k) +
-    path_us*v^2*k; steer = delta / PATH_STEER_LOCK.'''
+    path_us*v^2*k; steer = delta / PATH_STEER_LOCK. Spec 0033: path_ld_k shortens
+    Ld in corners, path_ub_rate learns a correction ub of the understeer terms
+    (ps['ub'], delta -= ub*v^2*kp).'''
     if speed < PATH_MIN_SPEED:
         ps['G']= None
         return None
@@ -1870,6 +2075,14 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed):
     sn, cs= math.sin(th0), math.cos(th0)
     phi= th0 - angle
     ld= max(1.0, P['path_ld0'] + P['path_ldt']*v)
+    if P['path_ld_k'] > 0:
+        # Spec 0033: shorter look-ahead in and before corners (stronger pull-back to the line).
+        h, kpn= G['h'], G['kp']
+        j0= int((dfs % G['len']) // h)
+        km= 0.0
+        for i in range(int(ld // h) + 2):
+            km= max(km, abs(kpn[(j0 + i) % G['nn']]))
+        ld= max(min(ld, PATH_LD_MIN), ld / (1.0 + P['path_ld_k']*km))
     cx1, cy1, th1, n1, _= path_pose(G, dfs + ld)
     n1+= o*math.exp(-ld / blend)
     tx, ty= cx1 - n1*math.sin(th1), cy1 + n1*math.cos(th1)
@@ -1890,11 +2103,34 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed):
         # same angle at the limit at any speed): + path_slip * v^2*k / a(v), |share| <= 1.5.
         delta+= P['path_slip']*clip(v*v*k / max(path_alat(P, v, 1.0), 1e-6), -1.5, 1.5)
     j, t, _= path_at(G, dfs)
-    # For the --log diagnostics: command line (trackPos), lateral error (m, > 0 = car left
-    # of it), heading error (rad, > 0 = car points left of it), look-ahead (m).
+    # Lateral error to the commanded line (m, > 0 = car left of it), heading error
+    # (rad, > 0 = car points left of it): --log diagnostics and spec 0029 feedback.
     he= (phi - th0 - math.atan(dn0) + math.pi) % (2*math.pi) - math.pi
+    if P['path_fb_e'] != 0.0:
+        # Spec 0029: Stanley-like pull back to the line (car left of it -> steer right).
+        delta-= math.atan(P['path_fb_e']*(y - n0) / (v + PATH_FB_V0))
+    if P['path_fb_h'] != 0.0:
+        delta-= P['path_fb_h']*he
+    kc= kp[j] + t*(kp[(j + 1) % nn] - kp[j])
+    if P['path_ub_rate'] > 0:
+        # Spec 0033: learn the excess of the understeer terms from the error to the inside
+        # of planned corners (car inside -> ub grows -> less wheel), kept over laps.
+        ub= ps.get('ub', 0.0)
+        if abs(kc) >= PATH_IN_KMIN:
+            e_in= clip((y - n0)*math.copysign(1.0, kc), -PATH_UB_EMAX, PATH_UB_EMAX)
+            w= min(PATH_UB_WMAX, v*v*abs(kc) / PATH_UB_AREF)
+            ub= clip(ub + P['path_ub_rate']*LINE_STEP_S*e_in*w, -P['path_ub_max'], P['path_ub_max'])
+            ps['ub']= ub
+        delta-= ub*v*v*kc
+    if P['path_steer_max'] > 0:
+        # Spec 0029: past the tyre's peak slip angle more lock only loses grip (TORCS logs:
+        # 18 deg of wheel for a curve that needs 3, car pushed 6 m wide) -> keep the wheel
+        # within path_steer_max of the angle of the planned curvature here.
+        d0= math.atan(PATH_WHEELBASE*kc) + P['path_us']*v*v*kc
+        delta= clip(delta, d0 - P['path_steer_max'], d0 + P['path_steer_max'])
+    # --log: command line (trackPos), lateral error, heading error, look-ahead (m).
     ps['diag']= (n0 / hw, y - n0, he, ld)
-    return delta / PATH_STEER_LOCK, kp[j] + t*(kp[(j + 1) % nn] - kp[j])
+    return delta / PATH_STEER_LOCK, kc
 
 def map_interp(plan, arr, s):
     '''Value of per-bin list `arr` at distFromStart s (m), linear between bin
@@ -1925,16 +2161,22 @@ def map_observe(st, P, S, reversing):
        map_learn_win (a set: one lowering per bin and lap).
     3. Mapping (map_add()) on track, not reversing, speedX > MAP_MIN_SPEED,
        |angle| < MAP_MAX_ANGLE; with a plan and the live check on, this step's
-       samples are kept in M['live'] (empty list otherwise) for map_live_speed().'''
+       samples are kept in M['live'] (empty list otherwise) for map_live_speed().
+    4. Spec 0030, map_db > 0.5: track recognition / fit check (mapdb_observe());
+       the plan at a line crossing is made from mapdb_source(), and a plan from the
+       database stands in when the own map gives none.'''
     M= st.get('map')
     if M is None:
         M= st['map']= {'acc': {}, 'track_len': 0.0, 'dfs_max': 0.0, 'dfs_prev': None,
                        'plan': None, 'f': {}, 'bad': set(), 'ratio': {}, 'dmg_prev': None,
                        'live': []}
     M['live']= []
+    db_on= P['map_db'] > 0.5     # spec 0030: track map database
+    lap_len= None                # spec 0030: largest distFromStart before a line crossing this step
     dfs= S.get('distFromStart', 0.0)
     prev= M['dfs_prev']
     if prev is not None and prev > LEARN_WRAP_MIN_DIST and prev - dfs > 0.5*prev:
+        lap_len= M['dfs_max']
         M['track_len']= max(M['track_len'], M['dfs_max'])
         M['dfs_max']= 0.0
         plan= M['plan']
@@ -1943,18 +2185,23 @@ def map_observe(st, P, S, reversing):
             for b in M['bad']:
                 f[b]= max(MAP_F_MIN, f.get(b, 1.0)*(1.0 - P['map_learn_down']))
             if P['map_learn_up'] > 0:
+                nb= len(plan['bind'])   # spec 0030: a plan of another source may have one bin less
                 for b, ratio in M['ratio'].items():
-                    if b not in M['bad'] and plan['bind'][b] and ratio >= MAP_AT_LIMIT:
+                    if b < nb and b not in M['bad'] and plan['bind'][b] and ratio >= MAP_AT_LIMIT:
                         f[b]= min(MAP_F_MAX, f.get(b, 1.0)*(1.0 + P['map_learn_up']))
         M['bad']= set()
         M['ratio']= {}
+        src= mapdb_source(st, P, M) if db_on else M   # spec 0030: own map or the database map
+        M['job_db']= src is not M
         if P['path_on'] > 0.5:
             # Spec 0027: the new plan (with the line) is computed a piece per step
             # (map_plan_job()); the old plan stays in use until it is ready.
-            M['job']= map_plan_job(M, P, st.get('track_width', TRACK_WIDTH_DEFAULT))
+            M['job']= map_plan_job(src, P, st.get('track_width', TRACK_WIDTH_DEFAULT))
             M['job_new']= True  # its first piece runs next step (this one updated the factors)
         else:
-            M['plan']= map_plan(M, P)
+            M['plan']= map_plan(src, P)
+            if M['plan'] is not None and M['job_db']:
+                M['plan']['db']= True
     if M.get('job_new'):
         M['job_new']= False
     elif M.get('job') is not None:
@@ -1963,6 +2210,14 @@ def map_observe(st, P, S, reversing):
         except StopIteration as done:
             M['job']= None
             M['plan']= done.value
+            if db_on:
+                # Spec 0030: mark a database plan; no own plan (map not covered) -> keep the
+                # database plan if the track is recognised and still fits.
+                D= st.get('mapdb')
+                if M['plan'] is not None and M.get('job_db'):
+                    M['plan']['db']= True
+                elif M['plan'] is None and D is not None and D['state'] == 'on':
+                    M['plan']= D['plan']
     M['dfs_max']= max(M['dfs_max'], dfs)
     M['dfs_prev']= dfs
     speed= S['speedX']
@@ -1987,11 +2242,18 @@ def map_observe(st, P, S, reversing):
             k= int(math.ceil(max(0.0, P['map_learn_win']) / binw))
             for j in range(-k, k + 1):
                 M['bad'].add((b + j) % N)
+    samples= None
     if (not reversing and speed > MAP_MIN_SPEED and abs(tpos) < 1.0
             and abs(angle) < MAP_MAX_ANGLE):
         live= M['live'] if plan is not None and P['map_live_tol'] < MAP_LIVE_OFF else None
+        if db_on and live is None and st.get('mapdb', {}).get('state') != 'off':
+            samples= []         # spec 0030: the samples are needed for the recognition / fit check
         map_add(M, max(1.0, P['map_bin']), dfs, S['track'], angle, tpos,
-                st.get('track_width', TRACK_WIDTH_DEFAULT), live)
+                st.get('track_width', TRACK_WIDTH_DEFAULT), live if live is not None else samples)
+        if live is not None:
+            samples= live
+    if db_on:
+        mapdb_observe(st, P, M, S, samples, lap_len)
 
 def map_live_speed(st, P, plan, dfs):
     '''Spec 0026: live cross-check of the plan (laps 2+). Each curvature sample
@@ -2057,6 +2319,310 @@ def map_line_pos(st, P, plan, dfs):
     L['pos']+= clip(target - L['pos'], -rate, rate)
     return L['pos']
 
+def mapdb_load(path=None):
+    '''Spec 0030: read the track map database (default MAPDB_FILE, next to this
+    module) into the module global MAPDB and return it as {name: {'len': lap length m,
+    'width': m, 'turn': heading change over a lap (rad), 's': piece starts (m), 'h':
+    heading at the piece starts (rad, 0 at the start line), 'ha': sum of |heading
+    change| up to the piece starts (rad), 'k': piece curvature (1/m)}}; spec 0032:
+    'zs' / 'zz' = points of the centre-line elevation profile (m; if the file has them).
+    A missing or unreadable file gives {} (the driver then works as without it).'''
+    global MAPDB
+    db= {}
+    try:
+        with open(path or MAPDB_FILE, encoding='utf-8') as f:
+            data= json.load(f)
+        for name, t in data['tracks'].items():
+            s, h, ha, k= [], [], [], []
+            a= th= tha= 0.0
+            for l, kap in t['segs']:
+                s.append(a)
+                h.append(th)
+                ha.append(tha)
+                k.append(float(kap))
+                a+= float(l)
+                th+= float(l)*float(kap)
+                tha+= float(l)*abs(float(kap))
+            L= float(t['len'])
+            if L > 0 and s:
+                db[name]= {'len': L, 'width': float(t['width']), 'turn': th, 's': s, 'h': h, 'ha': ha,
+                           'k': k}
+                # Spec 0032: vertical profile [[s, z], ...] (optional; older files have none).
+                zp= t.get('z')
+                if zp and len(zp) >= 2:
+                    db[name]['zs']= [float(p[0]) for p in zp]
+                    db[name]['zz']= [float(p[1]) for p in zp]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        db= {}
+    MAPDB= db
+    return db
+
+def mapdb_heading(t, s):
+    '''Spec 0030: centre-line heading (rad) of database track t at distance s (m,
+    any s >= 0: every whole lap adds t['turn'], so differences never wrap).'''
+    L= t['len']
+    q= math.floor(s / L)
+    r= s - q*L
+    i= max(0, bisect.bisect_right(t['s'], r) - 1)
+    return q*t['turn'] + t['h'][i] + t['k'][i]*(r - t['s'][i])
+
+def mapdb_turned(t, s):
+    '''Spec 0030: sum of |heading change| (rad) of track t from the start line to s
+    (0 <= s <= length): how much of the track's shape the samples could have seen.'''
+    r= clip(s, 0.0, t['len'])
+    i= max(0, bisect.bisect_right(t['s'], r) - 1)
+    return t['ha'][i] + abs(t['k'][i])*(r - t['s'][i])
+
+def mapdb_z(t, s):
+    '''Spec 0032: centre-line elevation (m) of database track t at distance s (m,
+    folded over the lap), linear between the profile points (as the TORCS surface).'''
+    zs, zz= t['zs'], t['zz']
+    r= s % t['len']
+    i= min(len(zs) - 2, max(0, bisect.bisect_right(zs, r) - 1))
+    span= zs[i + 1] - zs[i]
+    return zz[i] + ((r - zs[i]) / span*(zz[i + 1] - zz[i]) if span > 0 else 0.0)
+
+def mapdb_vert_k(t, s, w):
+    '''Spec 0032: vertical curvature (1/m, > 0 = sag / dip, < 0 = crest) of track t at
+    s: second difference of the elevation over +-w m (w >= 0.5).'''
+    w= max(0.5, w)
+    return (mapdb_z(t, s + w) - 2.0*mapdb_z(t, s) + mapdb_z(t, s - w)) / (w*w)
+
+def map_vert_speed(st, P, dfs):
+    '''Spec 0032: highest speed (km/h) that respects the vertical speed caps of the
+    recognised track (D['vert'] from mapdb_plan_job(): bin starts and caps) within
+    MAP_VERT_AHEAD m ahead, with the braking model of the learned caps
+    (braking_speed()), reached map_vert_lead m before the capped bin (the braking is
+    over before the sag: braking pitch + sag bottom the car out); None if the track is
+    not recognised / fitting or has no cap.'''
+    D= st.get('mapdb')
+    if D is None or D['state'] != 'on' or not D.get('vert'):
+        return None
+    vs, vc, binw, L= D['vert']
+    s= dfs % L
+    n= len(vs)
+    i= bisect.bisect_right(vs, s) - 1
+    inside= i >= 0 and s - vs[i] < binw    # the car is in capped bin i
+    j0= i if inside else i + 1
+    v_ref= P['decel_ref_speed'] / 3.6
+    lead= max(0.0, P['map_vert_lead'])
+    best= None
+    for t in range(n):
+        j= (j0 + t) % n
+        d= 0.0 if (t == 0 and inside) else (vs[j] - s) % L
+        if d > MAP_VERT_AHEAD + lead:
+            break
+        v2= braking_speed(vc[j] / 3.6, max(0.0, d - lead), P['decel'], P['decel_low'], v_ref)
+        if best is None or v2 < best:
+            best= v2
+    if best is None:
+        return None
+    return math.sqrt(max(0.0, best))*3.6
+
+def mapdb_score(t, dfs, samples):
+    '''Spec 0030: (sum of squared errors, count) of this step's curvature samples
+    (map_add(): mean kappa over [a, b] m ahead of the car at distFromStart dfs)
+    against track t: error = kappa*(b - a) - (heading(dfs + b) - heading(dfs + a)),
+    the heading change over the sample (rad), clipped to +-MAPDB_RES_CLIP; samples
+    shorter than MAPDB_SPAN_MIN are skipped.'''
+    L= t['len']
+    sse= 0.0
+    n= 0
+    for a, b, kappa in samples:
+        span= b - a
+        if span < MAPDB_SPAN_MIN:
+            continue
+        sa= (dfs + a) % L
+        r= kappa*span - (mapdb_heading(t, sa + span) - mapdb_heading(t, sa))
+        if r > MAPDB_RES_CLIP:
+            r= MAPDB_RES_CLIP
+        elif r < -MAPDB_RES_CLIP:
+            r= -MAPDB_RES_CLIP
+        sse+= r*r
+        n+= 1
+    return sse, n
+
+def mapdb_plan_job(D, t, P, M):
+    '''Spec 0030 (generator, one next() per step): the map of database track t in
+    the form of the driver's own map (map bins of map_bin m, mean curvature of the
+    exact centre line, one sample each; grip factors from mapdb_map()),
+    PATH_CHUNK bins per step, kept in D['M'], then its plan exactly as on laps 2+
+    (map_plan_job() with the track's width, or map_plan() without path_on).
+    Spec 0032 (map_vert_a / map_vert_crest > 0 and the track has a profile): the
+    vertical speed caps of the bins go to D['vert'] (map_vert_speed()).
+    Returns the plan or None.'''
+    binw= max(1.0, P['map_bin'])
+    L= t['len']
+    N= int(math.ceil(L / binw))
+    acc= {}
+    vert= (P['map_vert_a'] > 0 or P['map_vert_crest'] > 0) and 'zs' in t   # spec 0032
+    vs, vc= [], []
+    for b in range(N):
+        if b % PATH_CHUNK == PATH_CHUNK - 1:
+            yield
+        a= b*binw
+        e= min(L, a + binw)
+        if e > a:
+            acc[b]= [1.0, (mapdb_heading(t, e) - mapdb_heading(t, a)) / (e - a)]
+            if vert:
+                # Spec 0032: speed cap of the bin from the vertical curvature at its centre.
+                kv= mapdb_vert_k(t, 0.5*(a + e), P['map_vert_w'])
+                lim= P['map_vert_a'] if kv > 0 else P['map_vert_crest']
+                if lim > 0 and abs(kv) >= MAP_VERT_KMIN:
+                    v= math.sqrt(lim / abs(kv))*3.6
+                    if v < P['v_max']:
+                        vs.append(a)
+                        vc.append(v)
+    D['M']= {'acc': acc, 'track_len': L, 'n': N}
+    D['vert']= (vs, vc, binw, L) if vs else None
+    Md= mapdb_map(D, P, M)
+    yield
+    if P['path_on'] > 0.5:
+        plan= yield from map_plan_job(Md, P, t['width'])
+    else:
+        plan= map_plan(Md, P)
+    return plan
+
+def mapdb_map(D, P, M):
+    '''Spec 0030: the database map in the form map_plan() takes: its bins, its
+    length, and the grip factors of the own map M times map_db_grip (M['f'] itself
+    if map_db_grip = 1).'''
+    g= P['map_db_grip']
+    f= M['f']
+    if g != 1.0:
+        f= {b: g*f.get(b, 1.0) for b in range(D['M']['n'])}
+    return {'acc': D['M']['acc'], 'track_len': D['M']['track_len'], 'f': f}
+
+def mapdb_drop(st, P, M, D, why):
+    '''Spec 0030: stop using the database (state 'off'). If the plan in use came
+    from it, it is removed (reactive driving, as on lap 1 without the database) and
+    a plan from the own map is started (None until the own map covers a lap).'''
+    D['state']= 'off'
+    D['why']= why
+    D['job']= None
+    if M['plan'] is not None and M['plan'].get('db'):
+        M['plan']= None
+        width= st.get('track_width', TRACK_WIDTH_DEFAULT)
+        if P['path_on'] > 0.5:
+            M['job']= map_plan_job(M, P, width)
+            M['job_db']= False
+        else:
+            M['plan']= map_plan(M, P)
+    elif M.get('job_db'):
+        M['job']= None              # a database plan in the making (map_db > 1.5): not wanted now
+        M['job_db']= False
+
+def mapdb_source(st, P, M):
+    '''Spec 0030: the map the plan of the next lap is made from: the database map
+    (map_db > 1.5 and the track is recognised and still fits) or the own map M.'''
+    D= st.get('mapdb')
+    if P['map_db'] > 1.5 and D is not None and D['state'] == 'on' and D['M'] is not None:
+        return mapdb_map(D, P, M)
+    return M
+
+def mapdb_observe(st, P, M, S, samples, lap_len):
+    '''Spec 0030: track recognition and fit check of one step (state in
+    st['mapdb'], called by map_observe(); samples = this step's map_add() samples,
+    lap_len = largest distFromStart before a start-line crossing this step, else None).
+    'search': candidates = all database tracks; before the first line crossing a
+      track shorter than distFromStart - MAPDB_LEN_TOL is dropped (the car starts
+      behind the line: distFromStart = length - grid gap), at each crossing every
+      track whose length differs from lap_len by more than MAPDB_LEN_TOL; the
+      samples are scored against every candidate (mapdb_score()). After the
+      crossing, from map_db_dist m on, with >= MAPDB_MIN_N samples and once the
+      best candidate has turned MAPDB_TURN_MIN since the line (mapdb_turned()): it
+      is taken if its RMS <= map_db_tol and the second best's RMS >= MAPDB_RATIO
+      times it (equal maps, e.g. dirt-4 = eroad, never decide); no candidate left
+      or no decision by MAPDB_TURN_GIVEUP turned -> 'off'.
+    'build': track found (MAPDB_NO_PLAN categories, longer than MAPDB_LEN_MAX -> 'off'): track width and
+      length are set from the database, the plan is made a piece per step
+      (mapdb_plan_job(), while the own map has no job running) -> 'on': the plan
+      is used now if there is none (lap 1) or map_db > 1.5.
+    'build' / 'on': the samples keep being scored against the track over windows of
+      MAPDB_WIN m of distRaced; RMS > MAPDB_FAIL_K*map_db_tol -> mapdb_drop().'''
+    D= st.get('mapdb')
+    if D is None:
+        db= MAPDB if MAPDB is not None else mapdb_load()
+        D= st['mapdb']= {'state': 'search' if db else 'off', 'cands': {n: [0.0, 0] for n in db},
+                         'crossed': False, 'track': None, 'rms': None, 'job': None, 'M': None,
+                         'plan': None, 'win': [0.0, 0, 0.0], 'win_max': 0.0,
+                         'why': '' if db else 'no database', 'vert': None}
+    dfs= S.get('distFromStart', 0.0)
+    if D['state'] == 'search':
+        C= D['cands']
+        if lap_len is not None:
+            D['crossed']= True
+            for n in list(C):
+                if abs(MAPDB[n]['len'] - lap_len) > MAPDB_LEN_TOL:
+                    del C[n]
+        elif not D['crossed']:
+            for n in list(C):
+                if dfs > MAPDB[n]['len'] + MAPDB_LEN_TOL:
+                    del C[n]
+        if samples:
+            for n, c in C.items():
+                e, k= mapdb_score(MAPDB[n], dfs, samples)
+                c[0]+= e
+                c[1]+= k
+        if not C:
+            D['state']= 'off'
+            D['why']= 'no track of this length'
+        elif D['crossed'] and dfs >= P['map_db_dist']:
+            ranked= sorted((math.sqrt(c[0] / c[1]), n) for n, c in C.items() if c[1] >= MAPDB_MIN_N)
+            turned= mapdb_turned(MAPDB[ranked[0][1]], dfs) if ranked else 0.0
+            if ranked and turned >= MAPDB_TURN_MIN:
+                rms, best= ranked[0]
+                D['rms']= rms
+                if rms <= P['map_db_tol'] and (len(ranked) < 2 or ranked[1][0] >= MAPDB_RATIO*rms):
+                    D['track']= best
+                    if best.startswith(MAPDB_NO_PLAN):
+                        D['state']= 'off'
+                        D['why']= 'no plan for this category'
+                    elif MAPDB[best]['len'] > MAPDB_LEN_MAX:
+                        D['state']= 'off'
+                        D['why']= 'track too long to plan in time'
+                    else:
+                        t= MAPDB[best]
+                        D['state']= 'build'
+                        st['track_width']= t['width']
+                        M['track_len']= t['len']
+                        D['job']= mapdb_plan_job(D, t, P, M)
+                        D['win']= [0.0, 0, S.get('distRaced', 0.0)]
+            if D['state'] == 'search' and turned >= MAPDB_TURN_GIVEUP:
+                D['state']= 'off'
+                D['why']= 'no clear fit'
+    if D['state'] in ('build', 'on'):
+        W= D['win']
+        if samples:
+            e, k= mapdb_score(MAPDB[D['track']], dfs, samples)
+            W[0]+= e
+            W[1]+= k
+        if S.get('distRaced', 0.0) - W[2] >= MAPDB_WIN and W[1] >= MAPDB_MIN_N:
+            rms= math.sqrt(W[0] / W[1])
+            D['rms']= rms
+            D['win_max']= max(D['win_max'], rms)
+            D['win']= [0.0, 0, S.get('distRaced', 0.0)]
+            if rms > MAPDB_FAIL_K*P['map_db_tol']:
+                mapdb_drop(st, P, M, D, 'map does not fit')
+    if D['state'] == 'build' and M.get('job') is None:
+        try:
+            next(D['job'])
+        except StopIteration as done:
+            D['job']= None
+            plan= done.value
+            if plan is None:
+                D['state']= 'off'
+                D['why']= 'no plan'
+            else:
+                plan['db']= True
+                D['plan']= plan
+                D['state']= 'on'
+                if M['plan'] is None or P['map_db'] > 1.5:
+                    M['plan']= plan
+    # --log: state (-1 off, 0 search, 1 build, 2 on), track, RMS, candidates left.
+    st['mapdb_diag']= ({'off': -1, 'search': 0, 'build': 1, 'on': 2}[D['state']],
+                       D['track'] or '', D['rms'] if D['rms'] is not None else '', len(D['cands']))
+
 def drive_example(c, params=None):
     '''Rule-based driver (spec 0008): target speed from the range finders
     (braking-distance physics), proportional throttle/brake with ABS and
@@ -2096,6 +2662,7 @@ def drive_example(c, params=None):
         R['accel']= clip(P['reverse_accel'], 0, 1)
         R['brake']= 0
         st['brake_prev']= 0.0
+        st['tcs_a']= None
         return
 
     # -- Target speed from the free distance ahead --
@@ -2130,16 +2697,35 @@ def drive_example(c, params=None):
         # Spec 0026: the planned speed replaces the reactive target, but may
         # exceed it by at most map_margin (something unexpected in view).
         v_plan= map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead'])
+        if plan['path'] is not None and P['path_brake_t'] > 0:
+            # Spec 0029: also the plan v*path_brake_t ahead (brake earlier, not accelerate earlier).
+            v_plan= min(v_plan, map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead']
+                                           + max(0.0, speed) / 3.6*P['path_brake_t']))
         v_target= clip(v_plan, v_target - P['map_below'], v_target + P['map_margin'])
         # A corner seen now that is tighter than the map says: brake for it.
         v_live= map_live_speed(st, P, plan, S.get('distFromStart', 0.0))
         if v_live is not None:
             v_target= min(v_target, v_live)
+        if plan['path'] is not None and P['path_chk_b'] > 0:
+            # Spec 0029: brake in time for the slow points of the plan (overrides the reactive floor).
+            v_chk= path_check_speed(P, plan, S.get('distFromStart', 0.0), speed)
+            if v_chk is not None:
+                v_target= min(v_target, v_chk)
     if learning:
         # Spec 0020: respect the speed caps learned on earlier laps.
         v_learn= learn_speed(st, P, S.get('distFromStart', 0.0))
         if v_learn is not None:
-            v_target= min(v_target, v_learn)
+            if P['learn_plan_w'] < 1.0 and plan is not None and plan['path'] is not None:
+                # Spec 0032: on the planned line the learned cap acts with weight learn_plan_w.
+                if v_learn < v_target:
+                    v_target-= max(0.0, P['learn_plan_w'])*(v_target - v_learn)
+            else:
+                v_target= min(v_target, v_learn)
+    if plan is not None and (P['map_vert_a'] > 0 or P['map_vert_crest'] > 0):
+        # Spec 0032: sags / crests of the recognised track ahead.
+        v_vert= map_vert_speed(st, P, S.get('distFromStart', 0.0))
+        if v_vert is not None:
+            v_target= min(v_target, v_vert)
     v_target= clip(v_target, P['v_min'], P['v_max'])
     offtrack= abs(tpos) > 1.0
     if offtrack:
@@ -2191,6 +2777,17 @@ def drive_example(c, params=None):
             and abs(steer) > P['steer_sat']):
         v_target= min(v_target, max(SLIP_MIN_SPEED,
                                     speed - P['steer_sat_drop']*(abs(steer) - P['steer_sat'])))
+    if on_path is not None and P['path_err_drop'] > 0 and speed > SLIP_MIN_SPEED:
+        # Spec 0029: the car is losing the line -> slow down before the steer saturates.
+        _, e_lat, e_head, _= st['path']['diag']
+        ep= e_lat + speed / 3.6*math.sin(e_head)*P['path_err_t']
+        if abs(on_path[1]) >= PATH_IN_KMIN and ep*on_path[1] > 0:
+            ep*= P['path_err_in']   # inside of the planned curve (left of the line in a left turn)
+        over= abs(ep) - P['path_err_slow']
+        if over > 0:
+            v_target= min(v_target, max(SLIP_MIN_SPEED, speed - P['path_err_drop']*over))
+    if on_path is not None and st.get('diag') is not None:
+        st['diag']+= (v_target,)   # spec 0029: final target speed in --log
 
     # -- Throttle / brake --
     err= v_target - speed
@@ -2209,10 +2806,21 @@ def drive_example(c, params=None):
         if slip > P['abs_slip']:
             brake*= clip(1 - P['abs_gain']*(slip - P['abs_slip']), 0, 1)
     # TCS: driven (rear) wheels faster than the car -> cut throttle.
+    tcs_cut= False
     if accel > 0 and speed > max(P['tcs_min_speed'], 1.0):
         slip= ((wsv[2] + wsv[3]) / 2 * rr - v_ms) / v_ms
         if slip > P['tcs_slip']:
             accel*= clip(1 - P['tcs_gain']*(slip - P['tcs_slip']), 0, 1)
+            tcs_cut= True
+    if P['tcs_rate'] < 1.0:
+        # Spec 0036: after a TCS cut the throttle comes back by at most tcs_rate per step
+        # (st['tcs_a'] = throttle of the last step while ramping, None = no limit).
+        ta= st.get('tcs_a')
+        if ta is not None and accel > ta + P['tcs_rate']:
+            accel= max(0.0, ta + P['tcs_rate'])
+            st['tcs_a']= accel
+        else:
+            st['tcs_a']= accel if tcs_cut else None
     if on_path is not None and accel > 0 and P['path_exit'] > 0:
         # Spec 0027: friction ellipse on the throttle - the lateral grip used on the
         # planned curve (r = v^2*|kp| / path_alat()) leaves sqrt(1 - r^2) for traction.
@@ -2273,27 +2881,173 @@ def drive_example(c, params=None):
     R['gear']= min(gear, gear_max)
     return
 
+class Perturb():
+    '''Spec 0038: test conditions for the robustness evaluation (fitness.py --perturb):
+    sensor noise (drive_example() sees noisy sensors, the log keeps the true ones), a
+    delayed / repeated action (server timeouts), a steering gain error, client stalls
+    (real timeouts, not deterministic: wall clock). Built from the
+    JSON object in the environment variable PERTURB_ENV; perturb_from_env() returns None
+    when it is not set, and the driver is then exactly as before.'''
+    def __init__(self, spec):
+        if not isinstance(spec, dict):
+            raise ValueError('%s must hold a JSON object' % PERTURB_ENV)
+        unknown= sorted(set(spec) - set(PERTURB_KEYS))
+        if unknown:
+            raise ValueError('unknown %s key(s): %s (known: %s)' % (
+                PERTURB_ENV, ', '.join(unknown), ', '.join(sorted(PERTURB_KEYS))))
+        self.p= dict(PERTURB_KEYS)
+        for k, v in spec.items():
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError('%s key %s must be a number, got %r' % (PERTURB_ENV, k, v))
+            self.p[k]= v
+        self.rng= random.Random(int(self.p['seed']))
+        self.step= 0            # sensor packets seen (= --log rows)
+        self.lag= 0             # current delay of the sent action, steps
+        self.msgs= []           # computed action messages, newest last
+        self.last= None         # last message sent
+        self.lag_events= 0
+        self.stalls= 0
+        self.hold= 0            # steps of the current hold still to go
+        self.holds= 0
+
+    def sense(self, S):
+        '''Noisy copy of the server state dict (S itself if there is no noise).'''
+        p= self.p
+        if not (p['noise_angle'] > 0 or p['noise_tpos'] > 0 or p['noise_speed'] > 0 or p['noise_track'] > 0):
+            return S
+        g= self.rng.gauss
+        N= dict(S)
+        if p['noise_angle'] > 0 and 'angle' in N:
+            N['angle']= N['angle'] + g(0.0, p['noise_angle'])
+        if p['noise_tpos'] > 0 and 'trackPos' in N:
+            N['trackPos']= N['trackPos'] + g(0.0, p['noise_tpos'])
+        if p['noise_speed'] > 0:
+            for k in ('speedX', 'speedY'):
+                if k in N:
+                    N[k]= N[k] + g(0.0, p['noise_speed'])
+        if p['noise_track'] > 0 and type(N.get('track')) is list:
+            N['track']= [x*g(1.0, p['noise_track']) if x >= 0 else x for x in N['track']]
+        return N
+
+    def respond(self, C, resync=False):
+        '''Send the action of this step (C.R) with the configured delay / timeouts / steer gain /
+        stalls; resync -> client_resync (spec 0038): no answer if newer sensors are waiting.
+        Returns False if the answer was not sent because of resync.'''
+        if not C.so:
+            return True
+        p= self.p
+        R= C.R.d
+        steer= R['steer']
+        if p['steer_scale'] != 1.0:
+            R['steer']= clip(steer*p['steer_scale'], -1, 1)
+        self.msgs.append(repr(C.R))
+        R['steer']= steer
+        repeat= False
+        if p['delay'] > 0 and self.step == int(p['delay_from']):
+            self.lag+= int(p['delay'])
+            repeat= True
+        if p['lag_p'] > 0 and self.rng.random() < p['lag_p'] and self.lag < int(p['lag_max']):
+            self.lag+= 1
+            self.lag_events+= 1
+            repeat= True
+        if self.hold > 0:
+            self.hold-= 1
+            repeat= True
+        elif p['hold_p'] > 0 and self.rng.random() < p['hold_p'] and int(p['hold_n']) > 0:
+            self.hold= int(p['hold_n']) - 1
+            self.holds+= 1
+            repeat= True
+        keep= self.lag + 1
+        if len(self.msgs) > keep:
+            del self.msgs[:-keep]
+        if repeat and self.last is not None:
+            msg= self.last      # timeout: the server keeps the previous action
+        else:
+            msg= self.msgs[0] if len(self.msgs) > self.lag else self.last or self.msgs[0]
+        if (int(p['stall_at']) == self.step
+                or (p['stall_p'] > 0 and self.rng.random() < p['stall_p'])):
+            self.stalls+= 1
+            time.sleep(max(0.0, p['stall_s']))
+        self.step+= 1
+        if resync and server_waiting(C):
+            return False
+        self.last= msg
+        try:
+            C.so.sendto(msg.encode(), (C.host, C.port))
+        except socket.error as emsg:
+            print('Error sending to server: %s' % (emsg,))
+            sys.exit(-1)
+        return True
+
+def server_waiting(C):
+    '''Spec 0038: True if a newer packet from the server is already waiting (the server timed out
+    on this step's answer, see client_resync).'''
+    try:
+        return bool(select.select([C.so], [], [], 0)[0])
+    except (OSError, ValueError):
+        return False
+
+def perturb_from_env():
+    '''Spec 0038: Perturb from PERTURB_ENV, or None (not set / empty).'''
+    text= os.environ.get(PERTURB_ENV, '').strip()
+    if not text:
+        return None
+    try:
+        return Perturb(json.loads(text))
+    except ValueError as why:
+        print('Error: %s' % why)
+        sys.exit(-1)
+
 # ================ MAIN ================
 def main():
     """Run the team driver. Also called by torcs_jm_par.py (official entry point)."""
+    # Spec 0030: read the track map database before connecting (not during the race:
+    # a slow step makes the server time out). Missing file -> {} (driver as before).
+    mapdb_load()
     C= Client() # Port from -p/--port (default 3001); Client(p=3001) overrode -p.
     params_src= C.paramsFile if C.paramsFile else 'defaults'
     print('params (%s): %s' % (params_src, json.dumps(C.params, sort_keys=True)))
+    if C.params['map_on'] > 0.5 and C.params['map_db'] > 0.5:
+        print('track map database: %d tracks (%s)' % (len(MAPDB), MAPDB_FILE))
     logger= TelemetryLogger(C.logFile) if C.logFile else None
     if logger is not None:
         logger.params_note= params_src
+    pert= perturb_from_env()    # spec 0038: None unless fitness.py --perturb
+    if pert is not None:
+        print('perturb: %s' % json.dumps(pert.p, sort_keys=True))
+    resync= C.params['client_resync'] > 0.5
+    resyncs= 0                  # answers not sent by client_resync
     try:
         for step in range(C.maxSteps,0,-1):
             C.get_servers_input()
-            drive_example(C)
-            C.respond_to_server()
+            t0= time.perf_counter()
+            if pert is None:
+                drive_example(C)
+            else:
+                S_true= C.S.d
+                C.S.d= pert.sense(S_true)
+                drive_example(C)
+                C.S.d= S_true
+            t_drive= (time.perf_counter() - t0)*1000.0
+            if pert is not None:
+                if not pert.respond(C, resync):
+                    resyncs+= 1
+            elif resync and C.so is not None and server_waiting(C):
+                resyncs+= 1     # spec 0038: the server already moved on, this answer would be late
+            else:
+                C.respond_to_server()
             # After a server shutdown C.so is None and S.d is stale: skip it.
             if logger is not None and C.so is not None:
-                logger.log(C.S.d, C.R.d, C.__dict__.get('_drive_state', {}).get('diag'))
+                ds= C.__dict__.get('_drive_state', {})
+                logger.log(C.S.d, C.R.d, ds.get('diag'), tuple(ds.get('mapdb_diag', ('', '', '', ''))) + (t_drive,))
     finally:
         # Runs on normal end, server shutdown and Ctrl+C alike.
         if logger is not None:
             logger.close()
+        if resync or pert is not None:
+            print('client_resync: %d answers not sent (server already timed out)%s' % (
+                resyncs, '' if pert is None else '; perturb stalls %d, holds %d, timeout events %d, final delay %d'
+                % (pert.stalls, pert.holds, pert.lag_events, pert.lag)))
     C.shutdown()
 
 if __name__ == "__main__":
