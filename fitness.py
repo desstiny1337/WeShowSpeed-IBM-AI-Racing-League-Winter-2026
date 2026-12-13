@@ -83,6 +83,11 @@ OSC_MIN_SPEED= 120.0      # km/h, slower swings are not counted (--osc-speed).
 # Robustness runs (spec 0038, --perturb): the driver runs again under test conditions (sensor noise,
 # delayed action, ...: snakeoil3_gym.PERTURB_KEYS), passed in this environment variable.
 PERTURB_ENV= 'SNAKEOIL_PERTURB'
+# Races with opponents (spec 0041, information only, not in the score): a rise of damage while the
+# nearest car (log column opp_min) is closer than CONTACT_OPP_M is a contact; rises within
+# CONTACT_MERGE_M of distRaced of the previous contact belong to it.
+CONTACT_OPP_M= 6.0
+CONTACT_MERGE_M= 30.0
 
 # == Run control ==
 STEPS_PER_S= 50           # SCR server: one step = 20 ms of sim time.
@@ -107,7 +112,8 @@ MAX_SCR_IDX= 9            # scr_server supports driver idx 0..9.
 CSV_COLUMNS= ['step', 'curLapTime', 'lastLapTime', 'distFromStart', 'distRaced',
               'speedX', 'trackPos', 'damage']
 # Read when present; a missing column or an unparsable value gives None (the row is kept).
-OPTIONAL_COLUMNS= ['speedY', 'steer', 'gear', 'gear_cmd']
+OPTIONAL_COLUMNS= ['speedY', 'steer', 'gear', 'gear_cmd',
+                   'opp_min', 'racePos']  # spec 0041
 SHIFT_LOOK= 6             # rows after a commanded gear change searched for the new gear (spec 0038).
 
 
@@ -234,6 +240,8 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
     prev_cur= None
     reset_row= -LAP_RESET_WINDOW - 1  # row index of the last lap counted by a curLapTime reset
     off_steps, off_events, was_off= 0, 0, False
+    contacts, contact_dmg, last_contact= 0, 0.0, None   # spec 0041
+    race_pos= [r['racePos'] for r in rows if r.get('racePos')]
     slip_lim= SLIP_PENALTY_DEG if slip_deg is None else slip_deg
     slip_laps= []               # sliding steps per lap (index = laps completed so far)
     for i, r in enumerate(rows):
@@ -266,6 +274,12 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
             if not was_off:
                 off_events+= 1
         was_off= off
+        om= r.get('opp_min')
+        if i > 0 and om is not None and om < CONTACT_OPP_M and r['damage'] > rows[i - 1]['damage']:
+            contact_dmg+= r['damage'] - rows[i - 1]['damage']
+            if last_contact is None or r['distRaced'] - last_contact > CONTACT_MERGE_M:
+                contacts+= 1
+            last_contact= r['distRaced']
     L, how= estimate_track_length(rows)
     dfs0= rows[0]['distFromStart']
     # Distance from the grid to the finish: run up to the line, then `laps` full laps.
@@ -305,6 +319,10 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
         'track_length_method': how,
         'dist_needed': need,
         'progress': 1.0 if len(lap_times) >= laps else progress,
+        'contacts': contacts,           # spec 0041: races with opponents (0 when solo)
+        'contact_damage': contact_dmg,
+        'race_pos_start': int(race_pos[0]) if race_pos else None,
+        'race_pos': int(race_pos[-1]) if race_pos else None,
     })
     return m
 
