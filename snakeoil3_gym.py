@@ -403,6 +403,12 @@ DEFAULT_PARAMS= {
     'opp_start_dist': 300.0,    # m of distRaced from the start with more caution:
     'opp_start_k': 1.0,         # opp_tgap times this (1 = no change: longer gaps lost time in tests),
     'opp_start_w': 0.5,         # m added to opp_lane_w and opp_side_w.
+    # -- Opponent net (spec 0042, opp_step()): a small MLP on compact opponent features corrects the
+    #    target line offset of the overtake and the following limit and may cap the target speed.
+    #    Its weights are the params opp_nn_w000 ... (added below the OPP_NN_* constants, all 0 =
+    #    no correction = spec 0041). Manual safety stays: track edge (opp_edge), no move toward a car
+    #    alongside, bounded outputs. opp_nn <= 0.5 -> off (spec 0041 as is). --
+    'opp_nn': 0.0,              # > 0.5 -> opponent net on.
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -529,6 +535,28 @@ OPP_PUSH= 1.0              # m, a car alongside never asks for more than this la
 OPP_SIDE_HYST= 2.0         # m, the side of an overtake in progress is kept unless the other side is this much shorter.
 OPP_PASS_AHEAD= 20.0       # m beyond the overtaken car in which other cars block a side.
 OPP_INF= 1e9
+
+# == Opponent net (spec 0042, used only when opp_on and opp_nn > 0.5 and a car is tracked) ==
+# MLP: OPP_NN_IN features (opp_step() part 6) -> OPP_NN_HID tanh units -> OPP_NN_OUT linear outputs.
+# Weights in params opp_nn_w000 ...: for each hidden unit OPP_NN_IN input weights + bias, then for
+# each output OPP_NN_HID weights + bias. Outputs, each through tanh (all 0 -> spec 0041 unchanged):
+#   0: target line offset q_t += OPP_NN_DQ * tanh (m, > 0 = left),
+#   1: following limit v = vo + k*(v - vo), k = exp(OPP_NN_VK * tanh) (vo = the lead car's speed, so
+#      a car right behind is never passed faster than it goes, whatever k),
+#   2: if tanh < 0: target speed capped at the reactive target * exp(OPP_NN_VS * tanh).
+OPP_NN_IN= 16
+OPP_NN_HID= 6
+OPP_NN_OUT= 3
+OPP_NN_NW= OPP_NN_HID*(OPP_NN_IN + 1) + OPP_NN_OUT*(OPP_NN_HID + 1)   # 123 weights
+OPP_NN_KEYS= ['opp_nn_w%03d' % i for i in range(OPP_NN_NW)]
+OPP_NN_DQ= 4.0             # m, largest correction of the target line offset.
+OPP_NN_VK= 0.5             # log of the largest factor (and of 1 / the smallest) on the following margin.
+OPP_NN_VS= 0.5             # log of 1 / the smallest factor of the speed cap (exp(-0.5) = 0.61).
+OPP_NN_DS= 50.0            # m, distance scale of the lead car feature (exp(-ds / this)).
+OPP_NN_SLOW= 100.0         # m, distance scale of the slow corner feature.
+OPP_NN_K= 50.0             # m, curvature scale: feature tanh(this * kappa) (R 50 m -> 0.76).
+OPP_NN_AHEAD= 50.0         # m, second curvature feature this far ahead.
+DEFAULT_PARAMS.update((k, 0.0) for k in OPP_NN_KEYS)   # all 0 = no correction
 
 # == Test conditions for robustness evaluation (spec 0038) ==
 # Off unless this environment variable holds a JSON object (fitness.py --perturb sets it for the
@@ -1083,7 +1111,9 @@ class TelemetryLogger():
     # m/s), following speed limit (km/h), line offset and its target (m, > 0 = left), bounds of the
     # commanded line from cars alongside (m from the centre line).
     OPP_COLUMNS= ['racePos', 'opp_min', 'opp_min_i', 'opp_front', 'opp_side', 'opp_rear']
-    OPP_STATE_COLUMNS= ['opp_n', 'opp_lead_ds', 'opp_lead_cl', 'opp_vlim', 'opp_q', 'opp_qt', 'opp_lo', 'opp_hi']
+    # Spec 0042: opponent net outputs (after tanh: offset, following, speed cap; empty when it did not run).
+    OPP_STATE_COLUMNS= ['opp_n', 'opp_lead_ds', 'opp_lead_cl', 'opp_vlim', 'opp_q', 'opp_qt', 'opp_lo', 'opp_hi',
+                        'opp_nn_dq', 'opp_nn_vk', 'opp_nn_vs']
     columns= columns + OPP_COLUMNS + OPP_STATE_COLUMNS
 
     def __init__(self, path):
@@ -2735,6 +2765,28 @@ def opp_slow_dist(P, plan, dfs, speed, v_react):
         s+= step
     return None
 
+def opp_nn_forward(P, x):
+    '''Spec 0042: the opponent net on the feature list x (OPP_NN_IN floats) with the weights
+    P['opp_nn_w...'] (layout: OPP_NN_* constants). Returns OPP_NN_OUT outputs in -1..1 (tanh);
+    all weights 0 -> all outputs 0.'''
+    w= [P[k] for k in OPP_NN_KEYS]
+    h= []
+    j= 0
+    for _ in range(OPP_NN_HID):
+        a= w[j + OPP_NN_IN]
+        for i in range(OPP_NN_IN):
+            a+= w[j + i]*x[i]
+        h.append(math.tanh(a))
+        j+= OPP_NN_IN + 1
+    out= []
+    for _ in range(OPP_NN_OUT):
+        a= w[j + OPP_NN_HID]
+        for i in range(OPP_NN_HID):
+            a+= w[j + i]*h[i]
+        out.append(math.tanh(a))
+        j+= OPP_NN_HID + 1
+    return out
+
 def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     '''Spec 0041: opponent logic of one step (state in st['opp']). Returns (adj, vlim):
     adj = (q, lo, hi, lim, hw) for opp_line() (m, frame of the commanded line) or None (line
@@ -2767,7 +2819,11 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
        commanded line opp_side_w right (left) of it (never more than OPP_PUSH from where we are now),
        and q does not move toward it.
     5. Start (D): within opp_start_dist of distRaced opp_tgap *= opp_start_k and opp_lane_w, opp_side_w
-       += opp_start_w.'''
+       += opp_start_w.
+    6. Net (spec 0042, opp_nn > 0.5, at least one car tracked): opp_nn_forward() on compact features of
+       the lead car (the overtaken one, else the one setting the limit, else the nearest ahead within
+       opp_pass_dist), the cars alongside, our speed, the plan ahead and the offset corrects q_t and the
+       following limit and may cap the speed (OPP_NN_*); then C and the edge (opp_shift) apply as before.'''
     o= S.get('opponents')
     O= st.get('opp')
     rng= P['opp_range']
@@ -2884,6 +2940,7 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
             vlim, lead_f= vs, c
     # 3. Overtaking.
     side, q_t, lead= 0, 0.0, None
+    d_slow, slow_done= None, False
     if P['opp_pass'] > 0.5 and not offtrack:
         for c in cars:
             if c['ds'] <= 0.0 or c['ds'] > P['opp_pass_dist'] or (lead is not None and c['ds'] >= lead['ds']):
@@ -2921,7 +2978,7 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
                     best= (cost, sd, nt)
             # Slow corner ahead: start / go on only if our tail passes its nose before it
             # (at the closing speed now); within opp_commit the overtake goes on anyway.
-            d_slow= opp_slow_dist(P, plan, dfs, speed, v_react)
+            d_slow, slow_done= opp_slow_dist(P, plan, dfs, speed, v_react), True
             stop= False
             if d_slow is not None and (O['side'] == 0 or lead['ds'] > P['opp_commit']):
                 need= v*(lead['ds'] + P['opp_len'] + P['opp_gap']) / max(0.5, lead['cl'] or 0.0)
@@ -2952,6 +3009,44 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
             lo_b= min(lo_b, max(lim, y))
         if lo_b > hi_b:
             lo_b= hi_b= 0.5*(lo_b + hi_b)
+    # 6. Opponent net (spec 0042): corrections of q_t and of the following limit, speed cap.
+    nn= None
+    if P['opp_nn'] > 0.5 and cars and not offtrack:
+        if not slow_done:
+            d_slow= opp_slow_dist(P, plan, dfs, speed, v_react)
+        F= lead if lead is not None else lead_f
+        if F is None:
+            for c in cars:
+                if 0.0 < c['ds'] <= P['opp_pass_dist'] and (F is None or c['ds'] < F['ds']):
+                    F= c
+        if F is not None:
+            nmF= opp_shift(n_line(F['ds']), q, lim)
+            fx= [math.exp(-max(0.0, F['ds']) / OPP_NN_DS),
+                 0.0 if F['cl'] is None else clip(F['cl'] / 20.0, -2.0, 2.0),   # closing, 20 m/s = 1
+                 clip((F['n'] - nmF) / 5.0, -2.0, 2.0),      # its lateral position from our path there
+                 clip((lim - F['hi']) / 5.0, -1.0, 2.0),     # room left of it (to the edge limit)
+                 clip((F['lo'] + lim) / 5.0, -1.0, 2.0)]     # room right of it
+        else:
+            fx= [0.0, 0.0, 0.0, 0.0, 0.0]
+        k0, k1= 0.0, 0.0
+        if plan is not None:
+            k0= math.tanh(OPP_NN_K*map_interp(plan, plan['kappa'], dfs))
+            k1= math.tanh(OPP_NN_K*map_interp(plan, plan['kappa'], dfs + OPP_NN_AHEAD))
+        x= fx + [1.0 if hi_b < OPP_INF else 0.0,                # car alongside left
+                 1.0 if lo_b > -OPP_INF else 0.0,               # car alongside right
+                 clip(speed / 300.0, 0.0, 1.5),
+                 0.0 if d_slow is None else math.exp(-d_slow / OPP_NN_SLOW),
+                 k0, k1, clip(tpos, -2.0, 2.0), clip(q / 5.0, -2.0, 2.0), clip(q_t / 5.0, -2.0, 2.0),
+                 float(side),
+                 0.5 if vlim is None else clip(vlim*3.6 / max(1.0, v_react), 0.0, 1.5) - 1.0]
+        nn= opp_nn_forward(P, x)
+        if nn[0] != 0.0:
+            # The target position (at the lead car, else here) stays within the edge limit.
+            nlF= n_line(F['ds'] if F is not None else 0.0)
+            q_t= clip(q_t + OPP_NN_DQ*nn[0], -lim - nlF, lim - nlF)
+        if vlim is not None and nn[1] != 0.0:
+            vo= lead_f['vo']
+            vlim= max(0.0, vo + math.exp(OPP_NN_VK*nn[1])*(vlim - vo))
     step= max(0.0, P['opp_q_rate'])*OPP_DT
     dq= clip(q_t - q, -step, step)
     if (dq > 0 and hi_b < OPP_INF) or (dq < 0 and lo_b > -OPP_INF):
@@ -2966,7 +3061,13 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     adj= None
     if q != 0.0 or lo_b > -OPP_INF or hi_b < OPP_INF:
         adj= (q, lo_b, hi_b, lim, hw)
-    return adj, (None if vlim is None else vlim*3.6)
+    vl= None if vlim is None else vlim*3.6
+    if nn is not None:
+        st['opp_diag']+= tuple(nn)
+        if nn[2] < 0.0:
+            cap= max(0.0, v_react)*math.exp(OPP_NN_VS*nn[2])
+            vl= cap if vl is None else min(vl, cap)
+    return adj, vl
 
 def drive_example(c, params=None):
     '''Rule-based driver (spec 0008): target speed from the range finders
