@@ -6,7 +6,7 @@
 | Автор   | Hlib                              |
 | Дата    | 2026-12-13                        |
 | Файлы   | `snakeoil3_gym.py`, `fitness.py`, `races/opp6_back.xml`, `races/opp6_front.xml` (новые), `params/search_space_opp.json` (новый), `.gitattributes` |
-| Коммиты | (заполняет git-агент)             |
+| Коммиты | f063f1a                           |
 
 ## Запрос / мотивация
 Драйвер вообще не смотрит на датчик `opponents` (36 секторов по 10°) и на `racePos`. Диагностика 2026-12-12
