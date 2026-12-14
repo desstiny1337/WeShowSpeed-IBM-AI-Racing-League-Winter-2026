@@ -17,5 +17,13 @@
     "opp_side_w": [2.0, 4.0],
     "opp_start_dist": [0.0, 800.0],
     "opp_start_k": [1.0, 4.0],
-    "opp_start_w": [0.0, 1.5]
+    "opp_start_w": [0.0, 1.5],
+    "opp_ql_grip": [0.6, 1.3],
+    "opp_ql_t": [0.0, 0.5],
+    "opp_ql_look": [50.0, 400.0],
+    "opp_ql_need": [-10.0, 30.0],
+    "opp_q_acc": [-2.0, 10.0],
+    "opp_q_v0": [-100.0, 300.0],
+    "learn_contact_dist": [0.0, 12.0],
+    "learn_contact_hold": [0.0, 300.0]
 }

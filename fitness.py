@@ -18,6 +18,10 @@ runs every track (again, or only that with --no-nominal) under test conditions o
 driver (snakeoil3_gym.PERTURB_KEYS: repeated / delayed actions, sensor noise, ...);
 --k-osc adds a penalty for steering weave at speed.
 
+Races with bots (spec 0044): with a --race-template that has drivers other than
+scr_server every race gets its own fresh TORCS home (--fresh-home, --home-src),
+so bots that learn between races do not make the result depend on earlier races.
+
 Standard library only. Exit code 0 even when a track fails (the failure is in
 the score); 2 only for usage errors.
 '''
@@ -88,6 +92,12 @@ PERTURB_ENV= 'SNAKEOIL_PERTURB'
 # CONTACT_MERGE_M of distRaced of the previous contact belong to it.
 CONTACT_OPP_M= 6.0
 CONTACT_MERGE_M= 30.0
+# Fresh TORCS home (spec 0044): the `torcs` script uses $HOME/.torcs as its local dir, and the bots
+# bt / damned keep per-track learning there (drivers/<bot>/<idx>/race/<track>.karma) that the next
+# race reads. With --fresh-home every run gets its own home: these parts of the source .torcs are
+# copied (without --home-src: only the config, no bot learning), the results dir never.
+FRESH_HOME_PARTS= ['config', os.path.join('drivers', 'human')]
+HOME_SKIP= ('results',)
 
 # == Run control ==
 STEPS_PER_S= 50           # SCR server: one step = 20 ms of sim time.
@@ -400,6 +410,34 @@ def parse_track(spec):
     return cat, name
 
 
+def template_has_bots(template_text):
+    '''Spec 0044: True if the race xml lists a driver module other than scr_server (a race with bots).'''
+    mods= re.findall(r'<attstr\s+name="module"\s+val="([^"]*)"', template_text)
+    return any(m != 'scr_server' for m in mods)
+
+
+def make_home(home, src_home, whole):
+    '''Spec 0044: build a fresh TORCS home in `home` (removed first): <home>/.torcs with a copy of
+    <src_home>/.torcs - everything but HOME_SKIP if `whole` (a frozen reference home), else only
+    FRESH_HOME_PARTS (missing parts are skipped: the torcs script fills in the defaults).'''
+    shutil.rmtree(home, ignore_errors=True)
+    dst= os.path.join(home, '.torcs')
+    os.makedirs(dst)
+    src= os.path.join(src_home, '.torcs')
+    if whole:
+        parts= [p for p in sorted(os.listdir(src)) if p not in HOME_SKIP] if os.path.isdir(src) else []
+    else:
+        parts= FRESH_HOME_PARTS
+    for p in parts:
+        s= os.path.join(src, p)
+        d= os.path.join(dst, p)
+        if os.path.isdir(s):
+            shutil.copytree(s, d, symlinks=True)
+        elif os.path.isfile(s):
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            shutil.copy2(s, d)
+
+
 def lap_limit_s(name, max_lap_time, factor):
     ref= REFERENCE_LAP_TIME.get(name)
     if factor > 0 and ref:
@@ -492,17 +530,30 @@ def run_track(args, cat, name, template_text, workdir, port, perturb=None, suffi
     drv_env.pop(PERTURB_ENV, None)
     if perturb is not None:
         drv_env[PERTURB_ENV]= json.dumps(perturb, sort_keys=True)
+    sim_env= None               # spec 0044: the simulator's own environment only with a fresh home
+    home= None
     t0= time.monotonic()
     sim= drv= None
     failure= None
     connected= False
     try:
-        try:
-            sim= popen(sim_cmd, sim_log, workdir)
-        except OSError as why:
-            with open(sim_log, 'a') as f:
-                f.write('cannot start simulator: %s\n' % why)
-            failure= 'sim_error'
+        if args.fresh_home_on:
+            home= os.path.join(workdir, 'home_%s' % tag)
+            try:
+                make_home(home, args.home_src or os.path.expanduser('~'), bool(args.home_src))
+                sim_env= dict(os.environ)
+                sim_env['HOME']= home
+            except OSError as why:
+                with open(sim_log, 'w') as f:
+                    f.write('cannot make a fresh home %s: %s\n' % (home, why))
+                failure= 'sim_error'
+        if failure is None:
+            try:
+                sim= popen(sim_cmd, sim_log, workdir, sim_env)
+            except OSError as why:
+                with open(sim_log, 'a') as f:
+                    f.write('cannot start simulator: %s\n' % why)
+                failure= 'sim_error'
         if failure is None:
             time.sleep(args.sim_start_wait)
             if sim.poll() is not None:
@@ -539,6 +590,9 @@ def run_track(args, cat, name, template_text, workdir, port, perturb=None, suffi
         # SIGINT lets the driver run its `finally` and flush the CSV.
         stop(drv, signal.SIGINT)
         stop(sim, signal.SIGTERM)
+        if home is not None:    # spec 0044: the fresh home goes with the run (--keep-logs: without results)
+            shutil.rmtree(os.path.join(home, '.torcs', 'results') if args.keep_logs else home,
+                          ignore_errors=True)
     wall= time.monotonic() - t0
     sim_exit_code= sim.returncode if sim is not None else None
 
@@ -560,6 +614,8 @@ def run_track(args, cat, name, template_text, workdir, port, perturb=None, suffi
                 res.setdefault(k, v)
     if args.keep_logs:
         res['files']= {'xml': xml_path, 'csv': csv_path, 'sim_log': sim_log, 'driver_log': drv_log}
+        if home is not None:
+            res['files']['home']= home
     else:
         for p in (xml_path, csv_path, sim_log, drv_log):
             try:
@@ -687,6 +743,13 @@ def build_parser():
                     help='per-track score from the normal and the --perturb runs [%(default)s]')
     ap.add_argument('--no-nominal', action='store_true',
                     help='with --perturb: skip the normal run of the --perturb tracks (score = --perturb runs)')
+    ap.add_argument('--fresh-home', choices=('auto', 'on', 'off'), default='auto',
+                    help='spec 0044: run TORCS of every race with its own fresh HOME (<workdir>/home_<track>), so '
+                    'bots that learn between races (bt, damned: .torcs/drivers/*/*/race/*.karma) start the same '
+                    'every time; auto = on if --race-template has a driver other than scr_server [%(default)s]')
+    ap.add_argument('--home-src', default=None,
+                    help='spec 0044: with a fresh home, copy all of <DIR>/.torcs but results (a frozen reference '
+                    'home, e.g. with trained bots) [only .torcs/config and .torcs/drivers/human of $HOME]')
     ap.add_argument('--keep-logs', action='store_true', help='keep race xml, CSV and logs in workdir')
     ap.add_argument('--score-csv', action='append', metavar='CSV',
                     help='offline: score an existing telemetry CSV (repeatable), no simulator')
@@ -769,6 +832,16 @@ def main(argv=None):
         make_race_xml(template_text, 'road', 'x', args.laps, 0)
     except (OSError, ValueError) as why:
         ap.error('race template %s: %s' % (args.race_template, why))
+    # Spec 0044: fresh TORCS home per race (auto: races with bots only; solo runs as before).
+    args.fresh_home_on= (args.fresh_home == 'on'
+                         or (args.fresh_home == 'auto' and template_has_bots(template_text)))
+    if args.home_src:
+        args.home_src= os.path.abspath(args.home_src)
+        if not os.path.isdir(os.path.join(args.home_src, '.torcs')):
+            ap.error('--home-src %s has no .torcs directory' % args.home_src)
+    if args.fresh_home_on and args.sim:
+        print('warning: --fresh-home with --sim %r: the prefix must keep HOME of the simulator '
+              '(apptainer --home overrides it)' % args.sim)
     if not os.path.isfile(args.driver):
         ap.error('driver not found: %s' % args.driver)
     args.python_cmd= shlex.split(args.python) if args.python else [sys.executable]
@@ -829,6 +902,8 @@ def main(argv=None):
         'max_lap_time': args.max_lap_time,
         'time_limit_factor': args.time_limit_factor,
         'constants': constants(args),
+        'fresh_home': args.fresh_home_on,   # spec 0044
+        'home_src': args.home_src,
         'tracks': results,
         'fitness': total,
         'started': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(t0)),
