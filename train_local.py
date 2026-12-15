@@ -135,6 +135,7 @@ def run_episode(params, args, log_path=None):
     laps= LapCounter()
     rows= []
     failure, server_stopped, drive_ms_max= None, False, 0.0
+    resync, resyncs= params.get('client_resync', 0) > 0.5, 0
     t0= time.time()
     try:
         for step in range(max_steps):
@@ -157,7 +158,8 @@ def run_episode(params, args, log_path=None):
                          'gear_cmd': R['gear']})
             if logger is not None:
                 ds= c.__dict__.get('_drive_state', {})
-                logger.log(S, R, ds.get('diag'), tuple(ds.get('mapdb_diag', ('', '', '', ''))) + (0.0,))
+                logger.log(S, R, ds.get('diag'), tuple(ds.get('mapdb_diag', ('', '', '', ''))) + (0.0,),
+                           ds.get('opp_diag'), ds['contact']['diag'] if 'contact' in ds else '')
             done= laps.add(S['lastLapTime'], S['curLapTime']) >= args.laps
             back= int(NO_PROGRESS_S * fitness.STEPS_PER_S)
             stuck= (step > back + START_MARGIN_S * fitness.STEPS_PER_S
@@ -166,6 +168,9 @@ def run_episode(params, args, log_path=None):
                 R['meta']= 1    # SCR: restart the race (next candidate reconnects)
                 c.send()
                 break
+            if resync and drv.server_waiting(c):
+                resyncs+= 1     # as main() (spec 0038/0039): the server moved on, this answer is late
+                continue
             c.send()
     finally:
         c.close()
@@ -179,7 +184,7 @@ def run_episode(params, args, log_path=None):
     out= dict(m) if m else {}
     sim_s= len(rows) / float(fitness.STEPS_PER_S)
     out.update({'score': score, 'status': status, 'wall_s': wall, 'drive_ms_max': drive_ms_max,
-                'sim_speed': sim_s / wall if wall > 0 else 0.0})
+                'sim_speed': sim_s / wall if wall > 0 else 0.0, 'resyncs': resyncs})
     time.sleep(RESTART_PAUSE_S)
     return out
 
@@ -187,9 +192,9 @@ def run_episode(params, args, log_path=None):
 def fmt(r):
     laps= ' / '.join('%.2f' % t for t in r.get('lap_times', []))
     return ('score %.3f %s | laps %s | damage %d | off %.1f s | slip %.1f s | osc %.1f s | '
-            'wall %.0f s (x%.1f real time, drive max %.1f ms)' % (
+            'wall %.0f s (x%.1f real time, drive max %.1f ms, timeouts %d)' % (
                 r['score'], r['status'], laps or '-', r.get('damage', 0), r.get('offtrack_s', 0.0),
-                r.get('slip_s', 0.0), r.get('osc_s', 0.0), r['wall_s'], r['sim_speed'], r['drive_ms_max']))
+                r.get('slip_s', 0.0), r.get('osc_s', 0.0), r['wall_s'], r['sim_speed'], r['drive_ms_max'], r.get('resyncs', 0)))
 
 
 def load_full(path):
