@@ -5,7 +5,7 @@
 | Статус  | in-progress                       |
 | Автор   | Vladyslav                         |
 | Дата    | 2026-12-15                        |
-| Файлы   | `train_local.py` (новый), `params/search_space_corkscrew.json` (новый) |
+| Файлы   | `train_local.py` (новый), `params/search_space_corkscrew.json` (новый), `params/corkscrew_local1_best.json` (новый) |
 | Коммиты | (заполняет git-агент)             |
 
 ## Запрос / мотивация
@@ -67,8 +67,8 @@ Windows-TORCS разворот на 2-м круге (раскачка руля).
    `finished`, второй после автоматического перезапуска; в строке `xN real time` — во сколько раз быстрее реального.
 2. Эталон: `python train_local.py --eval defaults --repeat 2 --log runs/0045-base.csv` (`DEFAULT_PARAMS` = run22b, 0040) и `--eval params/run20b_best.json --repeat 2` (на Corkscrew быстрее, 0040).
 3. Поиск: `python train_local.py --outdir runs/local1 --max-hours 8`.
-4. Проверка лучшего: `--eval runs/local1/best.json --repeat 3`, затем обычный заезд в GUI
-   `python torcs_jm_par.py --params runs/local1/best.json --log runs/0045-best.csv`.
+4. Проверка лучшего: `--eval params/corkscrew_local1_best.json --repeat 3`, затем обычный заезд в GUI
+   `python torcs_jm_par.py --params params/corkscrew_local1_best.json --log runs/0045-local1-best.csv`.
 Успех: 3 круга Corkscrew быстрее `DEFAULT_PARAMS` без урона и выездов, повторяемо.
 
 ## Результат
@@ -82,6 +82,32 @@ Windows-TORCS разворот на 2-м круге (раскачка руля).
 на заезд не влияет.
 Тот же замер в режиме `display mode = results only` (`practice.xml` поправлен вручную): **72.290 / 72.290 с**
 (побитно как в normal), 2 с на круг — **×35–38 реального времени**, `drive_example` до 3.3 мс, таймаутов 0.
+Эталон на 3 круга (2026-12-15, results only, `--repeat 2`, оба повтора побитно одинаковы):
+
+| Набор | Круги, с | Сумма, с | Урон | Занос | Балл |
+|---|---|---|---|---|---|
+| `DEFAULT_PARAMS` (run22b) | 72.29 / 67.19 / 66.80 | 206.28 | 0 | 0.3 с | 206.58 |
+| `params/run20b_best.json` | 71.47 / 67.74 / 67.15 | 206.36 | 1 | 2.9 с | 209.75 |
+
+База поиска — `DEFAULT_PARAMS`. Поиск `train_local.py --outdir runs/local1 --max-hours 2` (popsize 12, sigma0 0.08,
+seed 39): 91 поколение, 1093 оценки за 2 ч, остановлен по `--max-hours`, sigma 0.075 → 0.027.
+Лучший — поколение 86, кандидат 9, сохранён как **`params/corkscrew_local1_best.json`**:
+
+| Набор | Круги, с | Сумма, с | Урон | Вне трассы | Занос | Раскачка | Балл |
+|---|---|---|---|---|---|---|---|
+| `DEFAULT_PARAMS` (run22b) | 72.29 / 67.19 / 66.80 | 206.28 | 0 | 0 | 0.3 с | 0.4 с | 206.58 |
+| `corkscrew_local1_best` | **69.76 / 65.13 / 65.26** | **200.15** | 0 | 0 | 0.2 с | 2.6 с | **200.35** |
+
+−6.1 с за 3 круга. Изменены только 33 параметра из `search_space_corkscrew.json`, заметнее всего:
+`map_below` 8.5 → 118, `map_lead` 0.15 → 4.5, `path_fb_e` 0.02 → 0.70, `path_fb_h` 0.34 → 0.59, `tcs_rate` 0.55 → 1.0,
+`corner_k` 28 → 19, `path_exit` 0.078 → 0.017. Остальные (соперники 0041–0044, `client_resync`) — как в `DEFAULT_PARAMS`.
+Цифры выше — из одного заезда внутри поиска (results only); повтор `--eval ... --repeat 3` ещё не сделан.
+Заезд с картинкой (2026-12-17, display mode normal, `torcs_jm_par.py --params params/corkscrew_local1_best.json`,
+Practice 20 кругов, остановлен Ctrl+C после 5): круги **70.668 / 65.678 / 65.730** / 69.010 / 66.372 с,
+первые 3 = **202.08 с** (на 2 с медленнее, чем в results only, но на 4.2 с быстрее `DEFAULT_PARAMS` в results only),
+урон 0. Выезды: 2 (187 шагов), первый — на 4-м круге (2781.6 м, 184.9 км/ч), т. е. первые 3 круга чистые.
+`client_resync`: 1 ответ не отправлен — в режиме с графикой заезд не побитно как в results only.
+Соседние кандидаты последних поколений часто выезжают за трассу (0.2–5.6 с) — набор на грани, раскачка выросла.
 
 ## Заметки / открытые вопросы
 - ~~Ускоряет ли `results only`~~ — да, ×35–38 (см. «Результат»); узкое пространство не нужно.
