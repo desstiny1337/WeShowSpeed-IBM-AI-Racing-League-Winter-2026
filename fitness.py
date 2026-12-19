@@ -18,6 +18,10 @@ runs every track (again, or only that with --no-nominal) under test conditions o
 driver (snakeoil3_gym.PERTURB_KEYS: repeated / delayed actions, sensor noise, ...);
 --k-osc adds a penalty for steering weave at speed.
 
+Races with bots (spec 0044): with a --race-template that has drivers other than
+scr_server every race gets its own fresh TORCS home (--fresh-home, --home-src),
+so bots that learn between races do not make the result depend on earlier races.
+
 Standard library only. Exit code 0 even when a track fails (the failure is in
 the score); 2 only for usage errors.
 '''
@@ -83,6 +87,34 @@ OSC_MIN_SPEED= 120.0      # km/h, slower swings are not counted (--osc-speed).
 # Robustness runs (spec 0038, --perturb): the driver runs again under test conditions (sensor noise,
 # delayed action, ...: snakeoil3_gym.PERTURB_KEYS), passed in this environment variable.
 PERTURB_ENV= 'SNAKEOIL_PERTURB'
+# Races with opponents (spec 0041, information only, not in the score): a rise of damage while the
+# nearest car (log column opp_min) is closer than CONTACT_OPP_M is a contact; rises within
+# CONTACT_MERGE_M of distRaced of the previous contact belong to it.
+CONTACT_OPP_M= 6.0
+CONTACT_MERGE_M= 30.0
+# Shifted line (spec 0046, information only, not in the score; log columns opp_q, opp_front of specs
+# 0041+, 0 without them): the car at the track edge (|trackPos| > QEDGE_TRACKPOS) while the overtaking
+# offset of the line is more than Q_MIN_M (one excursion = rows within QEDGE_MERGE_M of distRaced), and
+# the offset held while the nearest car ahead is still farther than QFAR_M (but seen by the sensor).
+QEDGE_TRACKPOS= 0.95
+Q_MIN_M= 0.3
+QEDGE_MERGE_M= 60.0
+QFAR_M= 40.0
+OPP_NONE_M= 199.0         # opponents sensor value from which no car is seen (range 200 m).
+# Overtaking attempts (spec 0047, information only, not in the score): an attempt = rows with a target offset
+# |opp_qt| > ATT_QT_M (gaps up to ATT_MERGE_S belong to it). Passed = more cars behind us ATT_AFTER_S after its end
+# than at its start (log column at_passed, older logs: racePos), held = still so ATT_HOLD_S later.
+ATT_QT_M= 0.5
+ATT_MERGE_S= 1.0
+ATT_AFTER_S= 1.0
+ATT_HOLD_S= 3.0
+OFF_AFTER_S= 3.0          # s after leaving the track in which the lowest speed is looked for.
+# Fresh TORCS home (spec 0044): the `torcs` script uses $HOME/.torcs as its local dir, and the bots
+# bt / damned keep per-track learning there (drivers/<bot>/<idx>/race/<track>.karma) that the next
+# race reads. With --fresh-home every run gets its own home: these parts of the source .torcs are
+# copied (without --home-src: only the config, no bot learning), the results dir never.
+FRESH_HOME_PARTS= ['config', os.path.join('drivers', 'human')]
+HOME_SKIP= ('results',)
 
 # == Run control ==
 STEPS_PER_S= 50           # SCR server: one step = 20 ms of sim time.
@@ -107,7 +139,10 @@ MAX_SCR_IDX= 9            # scr_server supports driver idx 0..9.
 CSV_COLUMNS= ['step', 'curLapTime', 'lastLapTime', 'distFromStart', 'distRaced',
               'speedX', 'trackPos', 'damage']
 # Read when present; a missing column or an unparsable value gives None (the row is kept).
-OPTIONAL_COLUMNS= ['speedY', 'steer', 'gear', 'gear_cmd']
+OPTIONAL_COLUMNS= ['speedY', 'steer', 'gear', 'gear_cmd',
+                   'opp_min', 'racePos',  # spec 0041
+                   'opp_q', 'opp_front',  # spec 0046
+                   'opp_qt', 'at_state', 'at_passed', 'off_mode']  # spec 0047
 SHIFT_LOOK= 6             # rows after a commanded gear change searched for the new gear (spec 0038).
 
 
@@ -224,6 +259,79 @@ def shift_delays(rows):
     return n, late, dmax
 
 
+def offset_stats(rows):
+    '''Spec 0046: (excursions, seconds) at the track edge with a shifted line and seconds with a
+    shifted line while the nearest car ahead is far (QEDGE_*, Q_MIN_M, QFAR_M). 0 without the columns.'''
+    n= edge= far= 0
+    last= None
+    for r in rows:
+        q= r.get('opp_q')
+        if q is None or abs(q) <= Q_MIN_M:
+            continue
+        if abs(r['trackPos']) > QEDGE_TRACKPOS:
+            edge+= 1
+            if last is None or r['distRaced'] - last > QEDGE_MERGE_M:
+                n+= 1
+            last= r['distRaced']
+        front= r.get('opp_front')
+        if front is not None and QFAR_M < front < OPP_NONE_M:
+            far+= 1
+    return n, edge / float(STEPS_PER_S), far / float(STEPS_PER_S)
+
+
+def attempts(rows):
+    '''Spec 0047: overtaking attempts of a run as dicts: i0 / i1 = first / last row with a target offset,
+    passed / held = number of cars gained (ATT_*). Also used by tools/overtakes.py.'''
+    n= len(rows)
+    merge, after, hold= (int(round(x * STEPS_PER_S)) for x in (ATT_MERGE_S, ATT_AFTER_S, ATT_HOLD_S))
+    cum= []                     # cars passed up to each row (forward filled)
+    by_count= any(r.get('at_passed') is not None for r in rows)
+    v= 0.0
+    for r in rows:
+        x= r.get('at_passed') if by_count else (-r['racePos'] if r.get('racePos') else None)
+        v= x if x is not None else v
+        cum.append(v)
+    out= []
+    i= 0
+    while i < n:
+        if abs(rows[i].get('opp_qt') or 0.0) <= ATT_QT_M:
+            i+= 1
+            continue
+        last= j= i
+        while j < n and j - last <= merge:
+            if abs(rows[j].get('opp_qt') or 0.0) > ATT_QT_M:
+                last= j
+            j+= 1
+        e= min(n - 1, last + after)
+        base= cum[max(0, i - 1)]
+        out.append({'i0': i, 'i1': last, 'passed': cum[e] - base, 'held': cum[min(n - 1, e + hold)] - base})
+        i= last + 1
+    return out
+
+
+def attempt_stats(rows):
+    '''Spec 0047: (attempts, with a pass, with a pass that was held, steps of the failed ones).'''
+    A= attempts(rows)
+    return (len(A), sum(1 for a in A if a['passed'] > 0), sum(1 for a in A if a['held'] > 0),
+            sum(a['i1'] - a['i0'] + 1 for a in A if a['passed'] <= 0))
+
+
+def off_speed(rows):
+    '''Spec 0047: (lowest speed within OFF_AFTER_S after leaving the track, mean speed lost there), km/h; None
+    without an excursion faster than SLIP_MIN_SPEED.'''
+    w= int(round(OFF_AFTER_S * STEPS_PER_S))
+    low, drops= None, []
+    end= -1
+    for i in range(1, len(rows)):
+        if abs(rows[i]['trackPos']) > OFFTRACK_TRACKPOS >= abs(rows[i - 1]['trackPos']) and i > end \
+                and rows[i]['speedX'] > SLIP_MIN_SPEED:
+            end= min(len(rows) - 1, i + w)
+            m= min(r['speedX'] for r in rows[i:end + 1])
+            low= m if low is None else min(low, m)
+            drops.append(rows[i]['speedX'] - m)
+    return low, (sum(drops) / len(drops) if drops else None)
+
+
 def analyze(rows, laps, server_stopped=False, slip_deg=None):
     '''Metrics of one run from telemetry rows. `laps` = laps of the race,
     `server_stopped` = the driver saw ***shutdown*** (race ended by TORCS),
@@ -234,6 +342,8 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
     prev_cur= None
     reset_row= -LAP_RESET_WINDOW - 1  # row index of the last lap counted by a curLapTime reset
     off_steps, off_events, was_off= 0, 0, False
+    contacts, contact_dmg, last_contact= 0, 0.0, None   # spec 0041
+    race_pos= [r['racePos'] for r in rows if r.get('racePos')]
     slip_lim= SLIP_PENALTY_DEG if slip_deg is None else slip_deg
     slip_laps= []               # sliding steps per lap (index = laps completed so far)
     for i, r in enumerate(rows):
@@ -266,6 +376,12 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
             if not was_off:
                 off_events+= 1
         was_off= off
+        om= r.get('opp_min')
+        if i > 0 and om is not None and om < CONTACT_OPP_M and r['damage'] > rows[i - 1]['damage']:
+            contact_dmg+= r['damage'] - rows[i - 1]['damage']
+            if last_contact is None or r['distRaced'] - last_contact > CONTACT_MERGE_M:
+                contacts+= 1
+            last_contact= r['distRaced']
     L, how= estimate_track_length(rows)
     dfs0= rows[0]['distFromStart']
     # Distance from the grid to the finish: run up to the line, then `laps` full laps.
@@ -282,7 +398,19 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
     slip_laps.extend([0] * (len(lap_times) - len(slip_laps)))
     osc_s, osc_n= steer_weaving(rows)
     shifts, shifts_late, shift_delay= shift_delays(rows)
+    qedge_n, qedge_s, qfar_s= offset_stats(rows)
+    att_n, att_pass, att_held, att_fail= attempt_stats(rows)
+    off_vmin, off_drop= off_speed(rows)
     m.update({
+        'att_n': att_n,             # spec 0047: overtaking attempts, with a pass, held, time of the failed ones
+        'att_pass': att_pass,
+        'att_held': att_held,
+        'att_fail_s': att_fail / float(STEPS_PER_S),
+        'off_vmin': off_vmin,       # lowest speed after leaving the track, mean speed lost (None: never off)
+        'off_drop': off_drop,
+        'qedge_n': qedge_n,         # spec 0046: edge excursions with a shifted line, their time,
+        'qedge_s': qedge_s,
+        'qfar_s': qfar_s,           # time with a shifted line and the car ahead still far
         'osc_s': osc_s,
         'osc_n': osc_n,
         'shifts': shifts,
@@ -305,6 +433,10 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
         'track_length_method': how,
         'dist_needed': need,
         'progress': 1.0 if len(lap_times) >= laps else progress,
+        'contacts': contacts,           # spec 0041: races with opponents (0 when solo)
+        'contact_damage': contact_dmg,
+        'race_pos_start': int(race_pos[0]) if race_pos else None,
+        'race_pos': int(race_pos[-1]) if race_pos else None,
     })
     return m
 
@@ -380,6 +512,34 @@ def parse_track(spec):
     if not re.match(r'^[A-Za-z0-9_.-]+$', cat) or not re.match(r'^[A-Za-z0-9_.-]+$', name):
         raise ValueError('bad track %r (expected category/name)' % spec)
     return cat, name
+
+
+def template_has_bots(template_text):
+    '''Spec 0044: True if the race xml lists a driver module other than scr_server (a race with bots).'''
+    mods= re.findall(r'<attstr\s+name="module"\s+val="([^"]*)"', template_text)
+    return any(m != 'scr_server' for m in mods)
+
+
+def make_home(home, src_home, whole):
+    '''Spec 0044: build a fresh TORCS home in `home` (removed first): <home>/.torcs with a copy of
+    <src_home>/.torcs - everything but HOME_SKIP if `whole` (a frozen reference home), else only
+    FRESH_HOME_PARTS (missing parts are skipped: the torcs script fills in the defaults).'''
+    shutil.rmtree(home, ignore_errors=True)
+    dst= os.path.join(home, '.torcs')
+    os.makedirs(dst)
+    src= os.path.join(src_home, '.torcs')
+    if whole:
+        parts= [p for p in sorted(os.listdir(src)) if p not in HOME_SKIP] if os.path.isdir(src) else []
+    else:
+        parts= FRESH_HOME_PARTS
+    for p in parts:
+        s= os.path.join(src, p)
+        d= os.path.join(dst, p)
+        if os.path.isdir(s):
+            shutil.copytree(s, d, symlinks=True)
+        elif os.path.isfile(s):
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            shutil.copy2(s, d)
 
 
 def lap_limit_s(name, max_lap_time, factor):
@@ -474,17 +634,30 @@ def run_track(args, cat, name, template_text, workdir, port, perturb=None, suffi
     drv_env.pop(PERTURB_ENV, None)
     if perturb is not None:
         drv_env[PERTURB_ENV]= json.dumps(perturb, sort_keys=True)
+    sim_env= None               # spec 0044: the simulator's own environment only with a fresh home
+    home= None
     t0= time.monotonic()
     sim= drv= None
     failure= None
     connected= False
     try:
-        try:
-            sim= popen(sim_cmd, sim_log, workdir)
-        except OSError as why:
-            with open(sim_log, 'a') as f:
-                f.write('cannot start simulator: %s\n' % why)
-            failure= 'sim_error'
+        if args.fresh_home_on:
+            home= os.path.join(workdir, 'home_%s' % tag)
+            try:
+                make_home(home, args.home_src or os.path.expanduser('~'), bool(args.home_src))
+                sim_env= dict(os.environ)
+                sim_env['HOME']= home
+            except OSError as why:
+                with open(sim_log, 'w') as f:
+                    f.write('cannot make a fresh home %s: %s\n' % (home, why))
+                failure= 'sim_error'
+        if failure is None:
+            try:
+                sim= popen(sim_cmd, sim_log, workdir, sim_env)
+            except OSError as why:
+                with open(sim_log, 'a') as f:
+                    f.write('cannot start simulator: %s\n' % why)
+                failure= 'sim_error'
         if failure is None:
             time.sleep(args.sim_start_wait)
             if sim.poll() is not None:
@@ -521,6 +694,9 @@ def run_track(args, cat, name, template_text, workdir, port, perturb=None, suffi
         # SIGINT lets the driver run its `finally` and flush the CSV.
         stop(drv, signal.SIGINT)
         stop(sim, signal.SIGTERM)
+        if home is not None:    # spec 0044: the fresh home goes with the run (--keep-logs: without results)
+            shutil.rmtree(os.path.join(home, '.torcs', 'results') if args.keep_logs else home,
+                          ignore_errors=True)
     wall= time.monotonic() - t0
     sim_exit_code= sim.returncode if sim is not None else None
 
@@ -542,6 +718,8 @@ def run_track(args, cat, name, template_text, workdir, port, perturb=None, suffi
                 res.setdefault(k, v)
     if args.keep_logs:
         res['files']= {'xml': xml_path, 'csv': csv_path, 'sim_log': sim_log, 'driver_log': drv_log}
+        if home is not None:
+            res['files']['home']= home
     else:
         for p in (xml_path, csv_path, sim_log, drv_log):
             try:
@@ -556,11 +734,13 @@ def run_track(args, cat, name, template_text, workdir, port, perturb=None, suffi
 def fmt_line(r):
     pre= ('*' + r['track']) if 'perturb' in r else r['track']  # spec 0038: * = run under --perturb
     if 'laps_done' in r:
-        return ('%-22s %-12s laps %d/%d time %7.2f dmg %6.0f off %6.2f s slip %6.2f s prog %.3f vmax %5.1f -> %9.2f  (wall %.1f s) osc %.2f s late shifts %d/%d'
+        return ('%-22s %-12s laps %d/%d time %7.2f dmg %6.0f off %6.2f s slip %6.2f s prog %.3f vmax %5.1f -> %9.2f  (wall %.1f s) osc %.2f s late shifts %d/%d qedge %d/%.2f s qfar %.2f s att %d/%d vmin off %s'
                 % (pre, r['status'], r['laps_done'], r.get('laps', 0), r['lap_time_total'],
                    r['damage'], r['offtrack_s'], r.get('slip_s', 0.0), r['progress'], r['max_speed'],
                    r['score'], r.get('wall_s', 0.0), r.get('osc_s', 0.0), r.get('shifts_late', 0),
-                   r.get('shifts', 0)))
+                   r.get('shifts', 0), r.get('qedge_n', 0), r.get('qedge_s', 0.0), r.get('qfar_s', 0.0),
+                   r.get('att_pass', 0), r.get('att_n', 0),
+                   '-' if r.get('off_vmin') is None else '%.0f' % r['off_vmin']))
     return '%-22s %-12s no data -> %9.2f  (wall %.1f s)' % (pre, r['status'], r['score'], r.get('wall_s', 0.0))
 
 
@@ -669,6 +849,13 @@ def build_parser():
                     help='per-track score from the normal and the --perturb runs [%(default)s]')
     ap.add_argument('--no-nominal', action='store_true',
                     help='with --perturb: skip the normal run of the --perturb tracks (score = --perturb runs)')
+    ap.add_argument('--fresh-home', choices=('auto', 'on', 'off'), default='auto',
+                    help='spec 0044: run TORCS of every race with its own fresh HOME (<workdir>/home_<track>), so '
+                    'bots that learn between races (bt, damned: .torcs/drivers/*/*/race/*.karma) start the same '
+                    'every time; auto = on if --race-template has a driver other than scr_server [%(default)s]')
+    ap.add_argument('--home-src', default=None,
+                    help='spec 0044: with a fresh home, copy all of <DIR>/.torcs but results (a frozen reference '
+                    'home, e.g. with trained bots) [only .torcs/config and .torcs/drivers/human of $HOME]')
     ap.add_argument('--keep-logs', action='store_true', help='keep race xml, CSV and logs in workdir')
     ap.add_argument('--score-csv', action='append', metavar='CSV',
                     help='offline: score an existing telemetry CSV (repeatable), no simulator')
@@ -751,6 +938,16 @@ def main(argv=None):
         make_race_xml(template_text, 'road', 'x', args.laps, 0)
     except (OSError, ValueError) as why:
         ap.error('race template %s: %s' % (args.race_template, why))
+    # Spec 0044: fresh TORCS home per race (auto: races with bots only; solo runs as before).
+    args.fresh_home_on= (args.fresh_home == 'on'
+                         or (args.fresh_home == 'auto' and template_has_bots(template_text)))
+    if args.home_src:
+        args.home_src= os.path.abspath(args.home_src)
+        if not os.path.isdir(os.path.join(args.home_src, '.torcs')):
+            ap.error('--home-src %s has no .torcs directory' % args.home_src)
+    if args.fresh_home_on and args.sim:
+        print('warning: --fresh-home with --sim %r: the prefix must keep HOME of the simulator '
+              '(apptainer --home overrides it)' % args.sim)
     if not os.path.isfile(args.driver):
         ap.error('driver not found: %s' % args.driver)
     args.python_cmd= shlex.split(args.python) if args.python else [sys.executable]
@@ -811,6 +1008,8 @@ def main(argv=None):
         'max_lap_time': args.max_lap_time,
         'time_limit_factor': args.time_limit_factor,
         'constants': constants(args),
+        'fresh_home': args.fresh_home_on,   # spec 0044
+        'home_src': args.home_src,
         'tracks': results,
         'fitness': total,
         'started': time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(t0)),
