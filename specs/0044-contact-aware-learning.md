@@ -6,7 +6,7 @@
 | Автор   | Hlib                              |
 | Дата    | 2026-12-14                        |
 | Файлы   | `snakeoil3_gym.py`, `fitness.py`, `params/search_space_opp.json` |
-| Коммиты | (заполняет git-агент)             |
+| Коммиты | 19b4f1e                           |
 
 ## Запрос / мотивация
 Локальный заезд 0043 (официальный TORCS, corkscrew, 5 ботов, старт последним, `runs/0043_race_corkscrew.csv`):
