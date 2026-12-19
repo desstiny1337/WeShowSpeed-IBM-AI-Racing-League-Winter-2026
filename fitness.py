@@ -92,6 +92,23 @@ PERTURB_ENV= 'SNAKEOIL_PERTURB'
 # CONTACT_MERGE_M of distRaced of the previous contact belong to it.
 CONTACT_OPP_M= 6.0
 CONTACT_MERGE_M= 30.0
+# Shifted line (spec 0046, information only, not in the score; log columns opp_q, opp_front of specs
+# 0041+, 0 without them): the car at the track edge (|trackPos| > QEDGE_TRACKPOS) while the overtaking
+# offset of the line is more than Q_MIN_M (one excursion = rows within QEDGE_MERGE_M of distRaced), and
+# the offset held while the nearest car ahead is still farther than QFAR_M (but seen by the sensor).
+QEDGE_TRACKPOS= 0.95
+Q_MIN_M= 0.3
+QEDGE_MERGE_M= 60.0
+QFAR_M= 40.0
+OPP_NONE_M= 199.0         # opponents sensor value from which no car is seen (range 200 m).
+# Overtaking attempts (spec 0047, information only, not in the score): an attempt = rows with a target offset
+# |opp_qt| > ATT_QT_M (gaps up to ATT_MERGE_S belong to it). Passed = more cars behind us ATT_AFTER_S after its end
+# than at its start (log column at_passed, older logs: racePos), held = still so ATT_HOLD_S later.
+ATT_QT_M= 0.5
+ATT_MERGE_S= 1.0
+ATT_AFTER_S= 1.0
+ATT_HOLD_S= 3.0
+OFF_AFTER_S= 3.0          # s after leaving the track in which the lowest speed is looked for.
 # Fresh TORCS home (spec 0044): the `torcs` script uses $HOME/.torcs as its local dir, and the bots
 # bt / damned keep per-track learning there (drivers/<bot>/<idx>/race/<track>.karma) that the next
 # race reads. With --fresh-home every run gets its own home: these parts of the source .torcs are
@@ -123,7 +140,9 @@ CSV_COLUMNS= ['step', 'curLapTime', 'lastLapTime', 'distFromStart', 'distRaced',
               'speedX', 'trackPos', 'damage']
 # Read when present; a missing column or an unparsable value gives None (the row is kept).
 OPTIONAL_COLUMNS= ['speedY', 'steer', 'gear', 'gear_cmd',
-                   'opp_min', 'racePos']  # spec 0041
+                   'opp_min', 'racePos',  # spec 0041
+                   'opp_q', 'opp_front',  # spec 0046
+                   'opp_qt', 'at_state', 'at_passed', 'off_mode']  # spec 0047
 SHIFT_LOOK= 6             # rows after a commanded gear change searched for the new gear (spec 0038).
 
 
@@ -240,6 +259,79 @@ def shift_delays(rows):
     return n, late, dmax
 
 
+def offset_stats(rows):
+    '''Spec 0046: (excursions, seconds) at the track edge with a shifted line and seconds with a
+    shifted line while the nearest car ahead is far (QEDGE_*, Q_MIN_M, QFAR_M). 0 without the columns.'''
+    n= edge= far= 0
+    last= None
+    for r in rows:
+        q= r.get('opp_q')
+        if q is None or abs(q) <= Q_MIN_M:
+            continue
+        if abs(r['trackPos']) > QEDGE_TRACKPOS:
+            edge+= 1
+            if last is None or r['distRaced'] - last > QEDGE_MERGE_M:
+                n+= 1
+            last= r['distRaced']
+        front= r.get('opp_front')
+        if front is not None and QFAR_M < front < OPP_NONE_M:
+            far+= 1
+    return n, edge / float(STEPS_PER_S), far / float(STEPS_PER_S)
+
+
+def attempts(rows):
+    '''Spec 0047: overtaking attempts of a run as dicts: i0 / i1 = first / last row with a target offset,
+    passed / held = number of cars gained (ATT_*). Also used by tools/overtakes.py.'''
+    n= len(rows)
+    merge, after, hold= (int(round(x * STEPS_PER_S)) for x in (ATT_MERGE_S, ATT_AFTER_S, ATT_HOLD_S))
+    cum= []                     # cars passed up to each row (forward filled)
+    by_count= any(r.get('at_passed') is not None for r in rows)
+    v= 0.0
+    for r in rows:
+        x= r.get('at_passed') if by_count else (-r['racePos'] if r.get('racePos') else None)
+        v= x if x is not None else v
+        cum.append(v)
+    out= []
+    i= 0
+    while i < n:
+        if abs(rows[i].get('opp_qt') or 0.0) <= ATT_QT_M:
+            i+= 1
+            continue
+        last= j= i
+        while j < n and j - last <= merge:
+            if abs(rows[j].get('opp_qt') or 0.0) > ATT_QT_M:
+                last= j
+            j+= 1
+        e= min(n - 1, last + after)
+        base= cum[max(0, i - 1)]
+        out.append({'i0': i, 'i1': last, 'passed': cum[e] - base, 'held': cum[min(n - 1, e + hold)] - base})
+        i= last + 1
+    return out
+
+
+def attempt_stats(rows):
+    '''Spec 0047: (attempts, with a pass, with a pass that was held, steps of the failed ones).'''
+    A= attempts(rows)
+    return (len(A), sum(1 for a in A if a['passed'] > 0), sum(1 for a in A if a['held'] > 0),
+            sum(a['i1'] - a['i0'] + 1 for a in A if a['passed'] <= 0))
+
+
+def off_speed(rows):
+    '''Spec 0047: (lowest speed within OFF_AFTER_S after leaving the track, mean speed lost there), km/h; None
+    without an excursion faster than SLIP_MIN_SPEED.'''
+    w= int(round(OFF_AFTER_S * STEPS_PER_S))
+    low, drops= None, []
+    end= -1
+    for i in range(1, len(rows)):
+        if abs(rows[i]['trackPos']) > OFFTRACK_TRACKPOS >= abs(rows[i - 1]['trackPos']) and i > end \
+                and rows[i]['speedX'] > SLIP_MIN_SPEED:
+            end= min(len(rows) - 1, i + w)
+            m= min(r['speedX'] for r in rows[i:end + 1])
+            low= m if low is None else min(low, m)
+            drops.append(rows[i]['speedX'] - m)
+    return low, (sum(drops) / len(drops) if drops else None)
+
+
 def analyze(rows, laps, server_stopped=False, slip_deg=None):
     '''Metrics of one run from telemetry rows. `laps` = laps of the race,
     `server_stopped` = the driver saw ***shutdown*** (race ended by TORCS),
@@ -306,7 +398,19 @@ def analyze(rows, laps, server_stopped=False, slip_deg=None):
     slip_laps.extend([0] * (len(lap_times) - len(slip_laps)))
     osc_s, osc_n= steer_weaving(rows)
     shifts, shifts_late, shift_delay= shift_delays(rows)
+    qedge_n, qedge_s, qfar_s= offset_stats(rows)
+    att_n, att_pass, att_held, att_fail= attempt_stats(rows)
+    off_vmin, off_drop= off_speed(rows)
     m.update({
+        'att_n': att_n,             # spec 0047: overtaking attempts, with a pass, held, time of the failed ones
+        'att_pass': att_pass,
+        'att_held': att_held,
+        'att_fail_s': att_fail / float(STEPS_PER_S),
+        'off_vmin': off_vmin,       # lowest speed after leaving the track, mean speed lost (None: never off)
+        'off_drop': off_drop,
+        'qedge_n': qedge_n,         # spec 0046: edge excursions with a shifted line, their time,
+        'qedge_s': qedge_s,
+        'qfar_s': qfar_s,           # time with a shifted line and the car ahead still far
         'osc_s': osc_s,
         'osc_n': osc_n,
         'shifts': shifts,
@@ -630,11 +734,13 @@ def run_track(args, cat, name, template_text, workdir, port, perturb=None, suffi
 def fmt_line(r):
     pre= ('*' + r['track']) if 'perturb' in r else r['track']  # spec 0038: * = run under --perturb
     if 'laps_done' in r:
-        return ('%-22s %-12s laps %d/%d time %7.2f dmg %6.0f off %6.2f s slip %6.2f s prog %.3f vmax %5.1f -> %9.2f  (wall %.1f s) osc %.2f s late shifts %d/%d'
+        return ('%-22s %-12s laps %d/%d time %7.2f dmg %6.0f off %6.2f s slip %6.2f s prog %.3f vmax %5.1f -> %9.2f  (wall %.1f s) osc %.2f s late shifts %d/%d qedge %d/%.2f s qfar %.2f s att %d/%d vmin off %s'
                 % (pre, r['status'], r['laps_done'], r.get('laps', 0), r['lap_time_total'],
                    r['damage'], r['offtrack_s'], r.get('slip_s', 0.0), r['progress'], r['max_speed'],
                    r['score'], r.get('wall_s', 0.0), r.get('osc_s', 0.0), r.get('shifts_late', 0),
-                   r.get('shifts', 0)))
+                   r.get('shifts', 0), r.get('qedge_n', 0), r.get('qedge_s', 0.0), r.get('qfar_s', 0.0),
+                   r.get('att_pass', 0), r.get('att_n', 0),
+                   '-' if r.get('off_vmin') is None else '%.0f' % r['off_vmin']))
     return '%-22s %-12s no data -> %9.2f  (wall %.1f s)' % (pre, r['status'], r['score'], r.get('wall_s', 0.0))
 
 

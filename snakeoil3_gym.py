@@ -349,6 +349,13 @@ DEFAULT_PARAMS= {
     # answer is not sent, the next one reaches the server in time (one repeated action, no lasting
     # delay). Without timeouts nothing changes. 0 -> off (before spec 0039). On since spec 0039.
     'client_resync': 1.0,
+    # Second re-sync, by the echo of the gear (spec 0046, EchoSync): a timeout whose late answer was sent
+    # before the next sensors came is not seen by client_resync (a server running in real time sends
+    # them only at its next 20 ms step). The answer then stays in the server's queue and every later
+    # one is applied a step late. The delay shows at gear shifts (the new gear normally comes with the
+    # next sensors); a shift d steps late -> the next d answers are not sent, the queue runs empty and
+    # the delay is gone. Shifts on time -> nothing changes. <= 0.5 -> off.
+    'echo_resync': 1.0,
     # -- Track map database (spec 0030, needs map_on). maps/track_maps.json (next to
     #    this file, built by tools/build_track_maps.py from the TORCS track files) holds
     #    the centre-line curvature of every TORCS track. On lap 1 the curvature samples
@@ -440,6 +447,90 @@ DEFAULT_PARAMS= {
     #    no correction = spec 0041). Manual safety stays: track edge (opp_edge), no move toward a car
     #    alongside, bounded outputs. opp_nn <= 0.5 -> off (spec 0041 as is). --
     'opp_nn': 0.0,              # > 0.5 -> opponent net on.
+    # -- Free pace in traffic (spec 0045, opp_step(), needs the planned line). A car ahead changes our speed
+    #    and line only when it is an obstacle in time, not in metres: (A) its pace ratio rho = its speed /
+    #    the speed we will have at its place, so a car that only slows down for a corner we brake for too is
+    #    not "slower"; we catch it in tc = (our time to its tail) / (1 / rho - 1) s. An overtake (line offset)
+    #    starts when tc < opp_fr_tc or the following limit holds us back. (B) The following limit brakes as
+    #    late as possible behind the expected motion of the car ahead (its speed now, braking for the corners
+    #    of our plan at opp_fr_lead_b). (C) An overtake that does not come closer is given up for a while.
+    #    (D) The bounds from cars alongside move at a limited rate instead of jumping. opp_free <= 0.5 ->
+    #    everything below off (spec 0044 as is). (B) and (D) are on; (A) and (C) are off: no gain on top of
+    #    them in races (tested: opp_fr_tc 3, opp_fr_q_rate 4, opp_fr_pass_w 2.8, opp_fr_give 3). --
+    'opp_free': 1.0,            # > 0.5 -> the parts below on.
+    'opp_fr_tc': 0.0,           # s, (A) overtake starts when we catch the car within this. <= 0 -> rule of spec 0041.
+    'opp_fr_b': 22.0,           # m/s^2, (B) our braking in the following limit. <= 0 -> limit of spec 0041.
+    'opp_fr_lead_b': 15.0,      # m/s^2, (B) the car ahead is expected to brake this hard for corners,
+    'opp_fr_lead_k': 0.85,      # down to this fraction of our planned speed there.
+    'opp_fr_tgap': 0.05,        # s, (B) time gap kept on top of opp_len + opp_gap behind a car in our lane.
+    'opp_fr_q_rate': 0.0,       # m/s, (C) rate of the offset toward an overtake. <= 0 -> opp_q_rate.
+    'opp_fr_pass_w': 0.0,       # m, (C) lateral centre distance to the overtaken car. <= 0 -> opp_pass_w.
+    'opp_fr_give': 0.0,         # s, (C) overtake without getting closer for this long is given up. <= 0 -> never.
+    'opp_fr_cool': 2.0,         # s, (C) no new overtake for this long after giving up.
+    'opp_fr_back': 0.0,         # m/s, (C) rate of the offset on the way back to the line. <= 0 -> opp_q_rate.
+    'opp_bnd_rate': 4.0,        # m/s, (D) highest rate of the bounds from cars alongside. <= 0 -> they jump.
+    # -- Late offset (spec 0046, opp_step(), needs opp_free and the planned line). Until an overtake is due
+    #    the offset of the line stays 0. An overtake starts when the time until we catch the car (pace ratio,
+    #    spec 0045 A) is not longer than the sideways move takes at opp_sh_rate plus opp_sh_t, or the
+    #    following limit holds us back, and only if the line leaves room to clear the car all along the
+    #    way beside it (opp_sh_fit). The offset shrinks ahead of places where the planned line runs close to the
+    #    edge (OppOffset), and the steering follows the direction and curvature of the shifted line. --
+    'opp_sh': 1.0,              # > 0.5 -> on; <= 0.5 -> everything below off (spec 0045 as is).
+    'opp_sh_t': 0.5,            # s, the sideways move is done this long before we would touch the car.
+    'opp_sh_rate': 3.0,         # m/s, highest rate of the offset toward an overtake (instead of opp_q_rate),
+    'opp_sh_back': 3.0,         # m/s, and on the way back to the line.
+    'opp_sh_acc': 6.0,          # m/s^2, highest change of that rate (S-shaped moves).
+    'opp_sh_lat': 5.0,          # m/s^2, extra lateral acceleration allowed where the offset shrinks ahead of an edge.
+    'opp_sh_fit': 1.0,          # > 0.5 -> an overtake needs room to clear the car until we are past it.
+    'opp_sh_trk': 1.0,          # > 0.5 -> steering with the slope / curvature of the shifted line.
+    'opp_sh_ev': 0.0,          # s, the shifted line stays speed (m/s) * this farther from the edge than opp_edge.
+    # -- Attack with a chance (spec 0047, opp_step(), needs opp_sh). An overtake starts (and goes on) only if a
+    #    short simulation of both cars (opp_at_sim(): we on the shifted line, the car ahead at the speeds it
+    #    showed at the same places of the track, else a model of the bots) says that we get past it within
+    #    opp_at_t s; being held up behind it or closing in while it brakes earlier is no reason. A car that is
+    #    standing or very slow is always driven around. --
+    'opp_at': 1.0,              # > 0.5 -> on; 0 < x <= 0.5 -> only evaluated for --log; <= 0 -> off (spec 0046 as is).
+    'opp_at_t': 6.0,            # s, horizon of the simulation.
+    'opp_at_m': 2.0,            # m, room between the bumpers once past it that counts as a pass.
+    'opp_at_keep': 6.0,         # m, an overtake in progress goes on while the pass fails by less than this.
+    'opp_at_commit': 6.0,       # m, the car less than this ahead (centres): the overtake is not given up.
+    'opp_at_slow': 0.5,         # a car below this fraction of our planned speed at its place (and not speeding up)
+                                # is an obstacle: driven around by the rule of spec 0046.
+    'opp_at_lead_a': 0.6,       # acceleration of the car ahead as a fraction of ours at the same speed (bots: ~0.5-0.6).
+    'opp_at_rec': 1.0,          # > 0.5 -> use the speeds recorded from the cars ahead at the same places.
+    'opp_at_need': 0.0,         # m, an overtake starts only if the simulated lead gets at least this beyond a pass.
+    'opp_at_nomap': 0.0,        # > 0: before the track is known (no plan, no simulation) an overtake starts only on a
+                                # car slower than this fraction of our speed. 0 = rule of spec 0041.
+    'opp_at_lat': 1.0,          # > 0: the offset moves with at most this fraction of the lateral grip the planned
+                                # curve leaves (in a corner at the limit: hardly any move), and the simulation
+                                # knows that the move takes longer there. <= 0 -> opp_sh_acc everywhere.
+    'opp_at_pred': 0.0,         # > 0: during an overtake the following limit takes our line where it will be when we
+                                # reach the car (this fraction of the sideways move still possible until then).
+    'opp_err_slow': 1.5,        # m, with a shifted line: the car this far outside of it in a corner slows down
+    'opp_err_drop': 0.0,        # by this (km/h per m more) below its speed. <= 0 -> off (20 lost time in races).
+    'opp_ex_t': 0.0,            # s, waiting behind a car: extra time gap from our braking point to the slowest point of
+                                # the corner (run-up for the exit). 0 = off.
+    'opp_xp': 0.0,              # exploration for data collection: probability per second of waiting that an overtake
+                                # starts although the rule says wait (there must be room). 0 = off (races).
+    'opp_xp_seed': 0,           # int, random seed of it (same seed -> same race).
+    # -- Off track after an overtake (spec 0047). Beside the edge, nearly parallel to the track and not sliding the
+    #    car keeps following the planned line at off_k of its speed instead of braking to offtrack_speed. --
+    'off_soft': 1.0,            # 1 = only with a shifted line / a rival near (window rival_hold), 2 = always (changes
+                                # solo runs), <= 0 -> off.
+    'off_dist': 4.0,            # m, car centre at most this far beyond the edge,
+    'off_angle': 0.25,          # rad, |angle to the track| at most this,
+    'off_beta': 8.0,            # deg, |body slip angle| at most this; else the old way (offtrack_speed).
+    'off_k': 1.0,               # target speed = this * the planned speed (also for the corner ahead),
+    'off_kd': 0.05,             # 1/m, less by this fraction per metre beyond the edge.
+    'off_acc': 1.0,             # highest throttle there.
+    # -- Errors of an overtake are not errors of the track (spec 0047): with the line shifted by more than
+    #    rival_q, and for rival_hold steps after, events (edge, angle, slip) are not learned for the following
+    #    laps (learn_*, map_learn_*). --
+    'learn_rival': 1.0,         # > 0.5 -> on.
+    'learn_rival_lap': 0.0,     # > 0.5 -> such an event still caps the rest of the current lap (as learn_contact_lap).
+    'rival_q': 0.3,             # m
+    'rival_dist': 12.0,         # m, a car nearer than this also opens the window of off_soft 1.
+    'rival_hold': 100,          # steps
 }
 # Angles (deg) of the 19 'track' range finders; must match the init string in
 # Client.setup_connection(). Negative = left of the car axis, positive = right.
@@ -573,6 +664,47 @@ OPP_QL_RB_MIN= 0.5         # the car ahead is taken at least this fraction of ou
 OPP_QL_CHORD= 20.0         # m, curvature of the shifted and planned line from the nodes this far before / after.
 OPP_QL_SIDE_T= 1.0         # s, the bounds from cars alongside count for the shifted line up to speed * this ahead.
 
+# Free pace in traffic (spec 0045, used only when opp_free > 0.5, a planned line exists and a car is tracked)
+OPP_FR_STEP= 10.0          # m, step of the speed profile ahead.
+OPP_FR_N= 31               # int, points of the profile (300 m: braking distance from 300 km/h + a second).
+OPP_FR_AMAX= 13.0          # m/s^2, our acceleration: min(this, OPP_FR_POW / v) - OPP_FR_DRAG*v^2
+OPP_FR_POW= 610.0          # (fit of car1-ow1 at full throttle in solo logs: 12 m/s^2 at 40 m/s, 7 at 60, 2.5 at 80).
+OPP_FR_DRAG= 0.00085
+OPP_FR_DT= 0.2             # s, time step and
+OPP_FR_NT= 15              # int, number of steps of the expected motion of the car ahead (3 s).
+OPP_FR_LEAD_BMAX= 25.0     # m/s^2, the car ahead never brakes harder than this in it.
+OPP_FR_RHO= 0.05           # weight of a new sample in the pace ratio rho (per step, time constant ~0.4 s).
+OPP_FR_EPS= 0.01           # pace ratio above 1 - this: never caught.
+OPP_FR_KEEP= 2.0           # an overtake in progress goes on while tc < this * opp_fr_tc.
+OPP_FR_DS_IN= 3.0          # m, a car less than opp_len but more than this ahead and
+OPP_FR_N_IN= 1.8           # m, less than this beside us (centres) is touched by our nose: go
+OPP_FR_V_IN= 3.0           # m/s, this much slower than it.
+OPP_FR_LD= 30.0            # m, a new bound from a car alongside starts outside the line up to this far ahead.
+
+# Late offset (spec 0046, used only when opp_free and opp_sh > 0.5 and a planned line exists)
+OPP_SH_BACK= 40.0          # m, the offset profile also covers this far behind the car (chords, slopes).
+OPP_SH_CHORD= 15.0         # m, finite differences of the shift (slope, curvature) in the steering.
+OPP_SH_TC= 10.0            # s, a car we catch later than this is never a reason to look for a side.
+OPP_SH_LOST= 25            # int, steps the car must be out of reach before an overtake in progress is given up.
+OPP_SH_KEEP= 2.0           # out of reach = time to catch > this * the time needed for the move.
+OPP_SH_PASS_MAX= 150.0     # m, longest way alongside checked for room.
+
+# Attack with a chance (spec 0047, used only when opp_sh > 0.5 and opp_at > 0)
+OPP_AT_EVERY= 4            # int, steps between two simulations (the results in between are kept).
+OPP_AT_DT= 0.1             # s, time step of the simulation.
+OPP_AT_LOOK= 400.0         # m, way ahead covered by it.
+OPP_AT_K= ((20.0, 1.0), (28.0, 1.0), (35.0, 0.92), (48.0, 0.78), (62.0, 0.70), (95.0, 0.70))
+                           # speed of a bot in a corner / our planned speed there, by planned speed (m/s): median
+                           # over 132 races (bots are as fast as our plan in slow corners, much slower in fast ones).
+OPP_AT_B= 13.0             # m/s^2, braking of the car ahead before corners without a record (median).
+OPP_AT_AGE= 10             # int, steps a car must have been tracked before its speed is recorded / used.
+OPP_AT_REC_D= 80.0         # m, cars farther ahead are not recorded (closing speed too noisy).
+OPP_AT_LOST= 15            # int, steps without a chance before an overtake in progress is given up.
+OPP_AT_XP_MIN= 100         # int, steps an exploration attack is kept at least.
+OPP_AT_XP_DS= 40.0         # m, exploration attacks start on a car nearer than this.
+OPP_AT_ACC_MIN= 1.0        # m/s^2, the offset can always move with this lateral acceleration.
+OPP_AT_SLOW_A= 2.0         # m/s^2, a slow car speeding up by more than this is no standing obstacle.
+
 # == Opponent net (spec 0042, used only when opp_on and opp_nn > 0.5 and a car is tracked) ==
 # MLP: OPP_NN_IN features (opp_step() part 6) -> OPP_NN_HID tanh units -> OPP_NN_OUT linear outputs.
 # Weights in params opp_nn_w000 ...: for each hidden unit OPP_NN_IN input weights + bias, then for
@@ -594,6 +726,13 @@ OPP_NN_SLOW= 100.0         # m, distance scale of the slow corner feature.
 OPP_NN_K= 50.0             # m, curvature scale: feature tanh(this * kappa) (R 50 m -> 0.76).
 OPP_NN_AHEAD= 50.0         # m, second curvature feature this far ahead.
 DEFAULT_PARAMS.update((k, 0.0) for k in OPP_NN_KEYS)   # all 0 = no correction
+
+# == Echo re-sync (spec 0046, used only when echo_resync > 0.5) ==
+ECHO_LOOK= 6               # steps after a commanded shift in which the new gear may still show up late
+                           # (later or not at all: the shift says nothing about the delay).
+ECHO_QUIET= 10             # a shift counts only if the commanded gear did not change for this many steps before.
+ECHO_FAILS= 3             # after this many re-syncs in a row without a shift on time in between no more
+                           # until one is (the gearbox itself is slow, not the answers).
 
 # == Test conditions for robustness evaluation (spec 0038) ==
 # Off unless this environment variable holds a JSON object (fitness.py --perturb sets it for the
@@ -842,9 +981,12 @@ class Client():
                 print("Client connected on %d.............." % self.port)
                 continue
             elif '***shutdown***' in sockdata:
-                print((("Server has stopped the race on %d. "+
-                        "You were in %d place.") %
-                        (self.port,self.S.d['racePos'])))
+                if 'racePos' in self.S.d:
+                    print((("Server has stopped the race on %d. "+
+                            "You were in %d place.") %
+                            (self.port,self.S.d['racePos'])))
+                else:   # spec 0045: stopped before the first state packet
+                    print("Server has stopped the race on %d before the start." % self.port)
                 self.shutdown()
                 return
             elif '***restart***' in sockdata:
@@ -1151,12 +1293,26 @@ class TelemetryLogger():
     # Spec 0042: opponent net outputs (after tanh: offset, following, speed cap; empty when it did not run).
     # Spec 0043: speed cap of the shifted line (km/h) and the overtake estimate into a slow corner (1/0).
     OPP_STATE_COLUMNS= ['opp_n', 'opp_lead_ds', 'opp_lead_cl', 'opp_vlim', 'opp_q', 'opp_qt', 'opp_lo', 'opp_hi',
-                        'opp_nn_dq', 'opp_nn_vk', 'opp_nn_vs', 'opp_qlv', 'opp_qlok']
+                        'opp_nn_dq', 'opp_nn_vk', 'opp_nn_vs', 'opp_qlv', 'opp_qlok',
+                        'opp_tc', 'opp_rho']  # spec 0045: time to catch the car ahead (s), its pace ratio
     columns= columns + OPP_COLUMNS + OPP_STATE_COLUMNS
     # Spec 0044: contact_observe() of this step ('' = no car near; 0 near, 1 contact = damage grew
     # with a car near, 2 window after a contact: events of the lap / plan learning are ignored).
     CONTACT_COLUMNS= ['learn_contact']
     columns= columns + CONTACT_COLUMNS
+    # Spec 0046: '' = the answer of this step was sent; 1 not sent by client_resync, 2 by echo_resync.
+    SYNC_COLUMNS= ['not_sent']
+    columns= columns + SYNC_COLUMNS
+    # Spec 0047: overtake decision of this step (empty without a car ahead on our line): state (-1 no side free /
+    # no room, 0 wait, 1 attack with a chance, 2 around a slow car, 3 exploration, 4 rule of spec 0046), result of the
+    # simulation (m past / short of a pass, time of the pass s, time until we reach the car s), distance to our
+    # next braking point and to the slowest point of that corner (m), planned speed there (km/h), the car ahead:
+    # lateral position (m, > 0 = left), room left / right of it (m to the edge limit), speed (km/h), its speed /
+    # plan at the same place; cars passed so far (minus those that passed us). Then always: off-track mode
+    # (1 = off_soft) and rival window (2 = shifted line, errors are not learned; 1 = a car near).
+    ATT_COLUMNS= ['at_state', 'at_gain', 'at_tpass', 'at_treach', 'at_dbrake', 'at_dcorner', 'at_vcorner', 'at_n',
+                  'at_rl', 'at_rr', 'at_vo', 'at_pace', 'at_passed', 'off_mode', 'rival']
+    columns= columns + ATT_COLUMNS
 
     def __init__(self, path):
         self.path= path
@@ -1181,12 +1337,13 @@ class TelemetryLogger():
         self.laps= []               # Completed lap times, s.
         self.params_note= None      # Optional one-line driver params description.
 
-    def log(self, S, R, diag=None, extra=None, opp=None, contact=''):
+    def log(self, S, R, diag=None, extra=None, opp=None, contact='', not_sent='', att=None):
         '''S = server state dict (c.S.d), R = driver action dict (c.R.d),
         diag = spec 0027 path diagnostics tuple (PATH_COLUMNS order, may be shorter) or None,
         extra = spec 0030 tuple (MAPDB_COLUMNS order, may be shorter) or None,
         opp = spec 0041 tuple (OPP_STATE_COLUMNS order, may be shorter) or None,
-        contact = spec 0044 value of the learn_contact column.'''
+        contact = spec 0044 value of the learn_contact column, not_sent = spec 0046 column,
+        att = spec 0047 tuple (ATT_COLUMNS order, may be shorter) or None.'''
         self.steps+= 1
         track= S.get('track')
         if type(track) is list and len(track) > LOG_TRACK_AHEAD_IDX:
@@ -1219,7 +1376,9 @@ class TelemetryLogger():
                         + opp_sensor_cols(S)
                         + [('%.4g' % x if isinstance(x, float) else x) for x in (opp or ())]
                         + [''] * (len(self.OPP_STATE_COLUMNS) - len(opp or ()))
-                        + [contact])
+                        + [contact, not_sent]
+                        + [('%.4g' % x if isinstance(x, float) else x) for x in (att or ())]
+                        + [''] * (len(self.ATT_COLUMNS) - len(att or ())))
         if self.steps % LOG_FLUSH_EVERY == 0:
             self.f.flush()
         # -- Summary bookkeeping --
@@ -1534,6 +1693,21 @@ def contact_observe(st, P, S):
         C['diag']= 0
     return C
 
+def rival_observe(st, P, S):
+    '''Spec 0047: st['rival'] = steps left of the rival window: the line is shifted by more than rival_q (last
+    step's offset), and rival_hold steps after that; st['near'] = the same for a car nearer than rival_dist (counts
+    for off_soft only: an error on our own line is one of the track, also with a car near). Solo: always 0.'''
+    O= st.get('opp')
+    o= S.get('opponents')
+    if O is not None and abs(O['q']) > P['rival_q']:
+        st['rival']= max(1, int(P['rival_hold']))
+    elif st.get('rival', 0) > 0:
+        st['rival']-= 1
+    if type(o) is list and o and min(o) < P['rival_dist']:
+        st['near']= max(1, int(P['rival_hold']))
+    elif st.get('near', 0) > 0:
+        st['near']-= 1
+
 def learn_observe(st, P, S, reversing):
     '''Learning over laps (spec 0020): bookkeeping of one step. Detects a new
     lap (distFromStart drops by more than half) -> learns the track length,
@@ -1583,6 +1757,8 @@ def learn_observe(st, P, S, reversing):
     # so an event that started then is not recorded when the contact window ends.
     skip= st['contact']['skip'] if 'contact' in st else False
     tmp= skip and P['learn_contact_lap'] > 0.5     # spec 0044: such an event caps this lap only
+    if not skip and P['learn_rival'] > 0.5 and st.get('rival', 0) > 0:
+        skip, tmp= True, P['learn_rival_lap'] > 0.5     # spec 0047: an error of the overtake, not of the track
     if bad and not L['bad_prev'] and not reversing and L['since'] >= LEARN_REFRACTORY_STEPS and (tmp or not skip):
         L['since']= 0
         cap= max(P['v_min'], S['speedX'] - P['learn_down'])
@@ -2264,8 +2440,24 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed, adj=None):
     o*= math.exp(-v*LINE_STEP_S / blend)
     ps['o']= o
     n0+= o
+    dk= 0.0                     # spec 0046: curvature added by the shift
     if adj is not None:
+        n_pl= n0
         n0= opp_line(adj, n0)   # spec 0041: overtaking offset / car alongside
+        if adj[5] is not None and P['opp_sh_trk'] > 0.5:
+            # Spec 0046: the slope and the curvature of the line really commanded. The heading feedback and
+            # the feed-forward knew only those of the planned line: where the shift changed along the
+            # track (cut at the edge, moving q) the car followed the planned line's direction, 1-3 m off.
+            def shift(d):
+                n= path_pose(G, dfs + d)[3] + o*math.exp(-d / blend)
+                return opp_line(adj, n, d) - n
+            c= OPP_SH_CHORD
+            dn0+= (shift(0.5*c) - shift(-0.5*c)) / c
+            s= v*max(0.0, P['path_ff_t'])
+            sm= shift(s)
+            kps= G['kp'][path_at(G, dfs + s)[0]]
+            dk= ((shift(s + c) - 2.0*sm + shift(s - c)) / (c*c)
+                 + kps*(1.0 / max(0.5, 1.0 - kps*sm) - 1.0))     # radius R -> R - shift
     dn0-= o / blend
     sn, cs= math.sin(th0), math.cos(th0)
     phi= th0 - angle
@@ -2281,7 +2473,7 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed, adj=None):
     cx1, cy1, th1, n1, _= path_pose(G, dfs + ld)
     n1+= o*math.exp(-ld / blend)
     if adj is not None:
-        n1= opp_line(adj, n1)
+        n1= opp_line(adj, n1, ld)
     tx, ty= cx1 - n1*math.sin(th1), cy1 + n1*math.cos(th1)
     k= path_pursuit(cx0 - y*sn - PATH_REAR*math.cos(phi), cy0 + y*cs - PATH_REAR*math.sin(phi),
                     phi, tx, ty)
@@ -2294,6 +2486,8 @@ def path_steer(P, G, ps, dfs, tpos, angle, speed, adj=None):
                             php, tx, ty)
         j, t, _= path_at(G, dfs + v*max(0.0, P['path_ff_t']))
         k+= ff*(kp[j] + t*(kp[(j + 1) % nn] - kp[j]) - k_ref)
+        if dk != 0.0:
+            k+= ff*dk           # spec 0046
     delta= math.atan(PATH_WHEELBASE*k) + P['path_us']*v*v*k
     if P['path_slip'] != 0.0:
         # Tyre slip angle grows with the share of the lateral grip used (about the
@@ -2439,7 +2633,8 @@ def map_observe(st, P, S, reversing):
         if 'contact' in st:
             # Spec 0044: no event from a contact (or right after one); an event that started
             # then stays ignored until it ends.
-            sup= bad and (st['contact']['skip'] or M.get('sup', False))
+            sup= bad and (st['contact']['skip'] or M.get('sup', False)
+                          or (P['learn_rival'] > 0.5 and st.get('rival', 0) > 0))   # spec 0047
             M['sup']= sup
             if sup:
                 bad= False
@@ -2507,6 +2702,25 @@ def map_valid(st, S):
     if abs(S['trackPos']) > 1.0 or abs(S['angle']) > MAP_MAX_ANGLE:
         return None
     return M['plan']
+
+def off_soft_plan(st, P, S):
+    '''Spec 0047: the plan to keep following although the car is beside the track, or None (the old way: reactive
+    steering, offtrack_speed). Needs a planned line and a harmless case: at most off_dist m beyond the edge,
+    |angle| <= off_angle, |slip angle| <= off_beta, speed above SLIP_MIN_SPEED; off_soft 1: only in the rival
+    window (rival_observe()).'''
+    M= st.get('map')
+    if P['off_soft'] <= 0 or M is None or M['plan'] is None or M['plan']['path'] is None:
+        return None
+    if P['off_soft'] < 1.5 and st.get('rival', 0) <= 0 and st.get('near', 0) <= 0:
+        return None
+    plan= M['plan']
+    if S['speedX'] < SLIP_MIN_SPEED or abs(S['angle']) > P['off_angle'] or \
+            (abs(S['trackPos']) - 1.0)*0.5*plan['path']['w'] > P['off_dist']:
+        return None
+    beta= slip_angle_deg(S['speedX'], S.get('speedY', 0.0))
+    if beta is not None and abs(beta) > P['off_beta']:
+        return None
+    return plan
 
 def map_line_pos(st, P, plan, dfs):
     '''Spec 0026: lateral position from the planned line at dfs + map_lead,
@@ -2845,11 +3059,57 @@ def opp_shift(n, q, lim):
         return n
     return clip(n + q, min(n, -lim), max(n, lim))
 
-def opp_line(adj, n):
-    '''Spec 0041: commanded lateral position n (m) with the opponent adjustment adj = (q, lo, hi, lim, hw)
-    of opp_step(): shifted by q (opp_shift()), then kept within lo..hi (cars alongside).'''
-    q, lo, hi, lim, _= adj
-    return clip(opp_shift(n, q, lim), lo, hi)
+def opp_line(adj, n, d=0.0):
+    '''Spec 0041: commanded lateral position n (m) with the opponent adjustment adj = (q, lo, hi, lim, hw,
+    off) of opp_step(): shifted by q (opp_shift()), then kept within lo..hi (cars alongside). off (spec
+    0046) = the offset as a function of the distance ahead d (m), None = the constant q.'''
+    q, lo, hi, lim, _, off= adj
+    return clip(opp_shift(n, q, lim) if off is None else n + off(d), lo, hi)
+
+class OppOffset():
+    '''Spec 0046: the line offset along the track ahead. The planned line plus a constant q, cut at the
+    edge limit, has a kink where it meets the limit: the planned line still heads for the edge (a swing
+    to the outside before a corner), the car cannot turn away at once and runs off. Here the offset
+    shrinks in time: where the line leaves less room than |q| on the side of the offset (room = lim -
+    line), |offset| <= room there and grows back to |q| before and after over the distance a smoothstep
+    move needs at opp_sh_lat m/s^2 of extra lateral acceleration. off(d) = offset d m ahead (d >=
+    -OPP_SH_BACK m) for the offset moving from q toward q_t at `slope` m per m (not through 0).'''
+    def __init__(self, P, G, dfs, o_line, blend, lim, q, q_t, slope, v, look):
+        self.sd= sd= 1.0 if (q if q != 0.0 else q_t) >= 0 else -1.0
+        self.q, self.slope= abs(q), slope
+        self.to= max(0.0, q_t*sd)
+        L, h, Nn, lane= G['len'], G['h'], G['nn'], G['lane']
+        s0= dfs % L
+        j0= min(Nn - 1, int(s0 // h))
+        nb= int(math.ceil(OPP_SH_BACK / h)) + 1
+        n= min(Nn - 1, nb + int(look // h) + 3)
+        self.h, self.x0= h, j0*h - s0 - nb*h       # distance of node 0 from the car (m)
+        x0= self.x0
+        self.room= room= [max(0.0, lim - sd*(lane[(j0 - nb + i) % Nn]
+                                             + o_line*math.exp(-max(0.0, x0 + i*h) / blend))) for i in range(n)]
+        top= max(self.q, self.to)
+        self.env= env= [min(top, r) for r in room]
+        k= v*math.sqrt(6.0 / max(0.5, P['opp_sh_lat']))
+        # Tightest places first: what they leave already satisfies most of the others.
+        for r, i in sorted((r, i) for i, r in enumerate(room) if r < top):
+            if r > env[i] + 0.05:
+                continue
+            m= max(1, int(k*math.sqrt(top - r) / h))
+            w= 1.0 / (m + 1)
+            for j in range(max(0, i - m), min(n, i + m + 1)):
+                u= abs(j - i)*w
+                a= r + (top - r)*u*u*(3.0 - 2.0*u)
+                if a < env[j]:
+                    env[j]= a
+
+    def at(self, arr, d):
+        x= clip((d - self.x0) / self.h, 0.0, len(arr) - 1.001)
+        i= int(x)
+        return arr[i] + (x - i)*(arr[i + 1] - arr[i])
+
+    def __call__(self, d, slope=None):
+        sl= (self.slope if slope is None else slope)*max(0.0, d)
+        return self.sd*min(self.q + clip(self.to - self.q, -sl, sl), self.at(self.env, d))
 
 def opp_slow_dist(P, plan, dfs, speed, v_react):
     '''Spec 0041: distance (m) to the first slow point ahead within opp_pass_look (planned speed
@@ -2864,14 +3124,15 @@ def opp_slow_dist(P, plan, dfs, speed, v_react):
         s+= step
     return None
 
-def opp_ql_scan(P, G, dfs, q, q_t, lim, look, slope, lo=-OPP_INF, hi=OPP_INF, d_side=0.0):
+def opp_ql_scan(P, G, dfs, q, q_t, lim, look, slope, lo=-OPP_INF, hi=OPP_INF, d_side=0.0, off=None):
     '''Spec 0043: the planned line (geometry G of path_plan_gen()) ahead of distFromStart dfs, shifted
     by the line offset as opp_shift(lane, q', lim) with q' = q moving toward q_t by `slope` m per m
     driven, then kept within lo..hi (cars alongside, as opp_line()) up to d_side m ahead. For every node within `look` m ahead: (d, kq, kp, f, dsq, dsl, vp) = centre-line distance
     (m), curvature of the shifted / planned line (1/m, circle through the node and its neighbours,
     as kp of the plan), grip factor, length of the segment to the next node on the shifted / planned
     line (m), planned speed (m/s). Both curvatures over chords of OPP_QL_CHORD m (a kink where the
-    shifted line meets the edge limit is driven round, not taken as a corner).'''
+    shifted line meets the edge limit is driven round, not taken as a corner). off (spec 0046): the
+    offset as OppOffset instead of q'.'''
     L, h, Nn= G['len'], G['h'], G['nn']
     cx, cy, th, lane, kp, vp= G['cx'], G['cy'], G['th'], G['lane'], G['kp'], G['v']
     fg= G.get('f')
@@ -2892,10 +3153,16 @@ def opp_ql_scan(P, G, dfs, q, q_t, lim, look, slope, lo=-OPP_INF, hi=OPP_INF, d_
         if d > d_side:
             lo, hi= -OPP_INF, OPP_INF
         jm, jp, j1= (j - span) % Nn, (j + span) % Nn, (j + 1) % Nn
-        ax, ay= pt(jm, clip(opp_shift(lane[jm], qq, lim), lo, hi))
-        bx, by= pt(j, clip(opp_shift(lane[j], qq, lim), lo, hi))
-        ex, ey= pt(jp, clip(opp_shift(lane[jp], qq, lim), lo, hi))
-        fx, fy= pt(j1, clip(opp_shift(lane[j1], qq, lim), lo, hi))
+        if off is None:
+            ax, ay= pt(jm, clip(opp_shift(lane[jm], qq, lim), lo, hi))
+            bx, by= pt(j, clip(opp_shift(lane[j], qq, lim), lo, hi))
+            ex, ey= pt(jp, clip(opp_shift(lane[jp], qq, lim), lo, hi))
+            fx, fy= pt(j1, clip(opp_shift(lane[j1], qq, lim), lo, hi))
+        else:
+            ax, ay= pt(jm, clip(lane[jm] + off(d - span*h), lo, hi))
+            bx, by= pt(j, clip(lane[j] + off(d), lo, hi))
+            ex, ey= pt(jp, clip(lane[jp] + off(d + span*h), lo, hi))
+            fx, fy= pt(j1, clip(lane[j1] + off(d + h), lo, hi))
         lx, ly= pt(j, lane[j])
         mx, my= pt(j1, lane[j1])
         if span == 1:
@@ -2986,9 +3253,200 @@ def opp_nn_forward(P, x):
         j+= OPP_NN_HID + 1
     return out
 
+def opp_fr_profile(P, plan, dfs, v):
+    '''Spec 0045: speed profile ahead of distFromStart dfs, one value every OPP_FR_STEP m (i = 0: here):
+    u = our speed (m/s) from v now, accelerating up to the planned speed; t = time (s) to get there;
+    c = expected highest speed of another car (opp_fr_lead_k * planned speed, reached by braking at
+    opp_fr_lead_b).'''
+    n, h= OPP_FR_N, OPP_FR_STEP
+    vp= [map_interp(plan, plan['v'], dfs + i*h) / 3.6 for i in range(n)]
+    c= [P['opp_fr_lead_k']*x for x in vp]
+    bl= 2.0*max(1.0, P['opp_fr_lead_b'])*h
+    for i in range(n - 2, -1, -1):
+        c[i]= min(c[i], math.sqrt(c[i + 1]*c[i + 1] + bl))
+    u, t= [max(OPP_QL_VMIN, v)], [0.0]
+    for i in range(1, n):
+        u0= u[-1]
+        a= min(OPP_FR_AMAX, OPP_FR_POW / u0) - OPP_FR_DRAG*u0*u0
+        u1= max(OPP_QL_VMIN, min(vp[i], math.sqrt(max(0.0, u0*u0 + 2.0*a*h))))
+        u.append(u1)
+        t.append(t[-1] + 2.0*h / (u0 + u1))
+    return {'u': u, 't': t, 'c': c}
+
+def opp_fr_at(arr, d):
+    '''Spec 0045: value of a profile list of opp_fr_profile() d m ahead (linear, constant past the ends).'''
+    x= clip(d / OPP_FR_STEP, 0.0, OPP_FR_N - 1.0)
+    i= min(OPP_FR_N - 2, int(x))
+    return arr[i] + (x - i)*(arr[i + 1] - arr[i])
+
+def opp_fr_limit(P, prof, ds, vo, tg):
+    '''Spec 0045 (B): highest speed (m/s) now from which we stay behind the car ds m ahead (speed vo, m/s)
+    in its expected motion (its speed now, but not above prof['c']), when we brake at opp_fr_b after
+    tg s and keep opp_len + opp_gap + opp_fr_tgap*vo (tg = 0, only possibly in our lane: no time gap):
+    min over t of (its way + ds - gap + b/2*(t - tg)^2) / t; a gap already too small is opened over 1 s.'''
+    b= max(1.0, P['opp_fr_b'])
+    g= ds - P['opp_len'] - P['opp_gap'] - (max(0.0, P['opp_fr_tgap'])*vo if tg > 0 else 0.0)
+    way, w, best= 0.0, vo, None
+    for i in range(1, OPP_FR_NT + 1):
+        t= i*OPP_FR_DT
+        w= max(w - OPP_FR_LEAD_BMAX*OPP_FR_DT, min(w, opp_fr_at(prof['c'], ds + way)))
+        way+= max(0.0, w)*OPP_FR_DT
+        if t < 0.5:
+            continue
+        x= (way + 0.5*b*max(0.0, t - tg)**2) / t + (g / t if g > 0.0 else g / max(t, 1.0))
+        if best is None or x < best:
+            best= x
+    return max(0.0, best)
+
+def opp_sh_room(P, prof, n_line, lim, sd, need, c):
+    '''Spec 0046: True if the line leaves room for the offset `need` (m, toward side sd, what clears car c) at
+    every place from where we catch it until we are past it. We drive the profile prof; the car is c['rho']
+    times as fast and is taken to follow the shape of our line (bots do).'''
+    if need <= 0.0:
+        return True
+    rho= c['rho']
+    if rho is None or c['tc'] >= OPP_SH_TC:
+        return False
+    ts, x0= prof['t'], 0.0
+    i= 1
+    while i < OPP_FR_N - 1 and ts[i] < c['tc']:
+        i+= 1
+    x0= OPP_FR_STEP*(i - 1 + clip((c['tc'] - ts[i - 1]) / max(1e-3, ts[i] - ts[i - 1]), 0.0, 5.0))
+    x1= x0 + min(OPP_SH_PASS_MAX, 2.0*P['opp_len'] / max(0.02, 1.0 - rho))
+    while True:
+        if lim - sd*n_line(x0) < need:
+            return False
+        if x0 >= x1:
+            return True
+        x0= min(x1, x0 + OPP_FR_STEP)
+
+def opp_at_lead_k(vp):
+    '''Spec 0047: expected speed of a bot / our planned speed vp (m/s) in a corner (OPP_AT_K, linear).'''
+    K= OPP_AT_K
+    if vp <= K[0][0]:
+        return K[0][1]
+    for (v0, k0), (v1, k1) in zip(K, K[1:]):
+        if vp < v1:
+            return k0 + (k1 - k0)*(vp - v0) / (v1 - v0)
+    return K[-1][1]
+
+def opp_at_profile(P, G, dfs, rec):
+    '''Spec 0047: what both cars can do ahead of distFromStart dfs, one value per node of the planned line G from
+    the one at / behind the car on: (d0, h, lane, kp, f, vp, c) = distance of the first node (m, <= 0), spacing, our
+    planned line, its curvature, grip factor, planned speed (m/s), expected highest speed of the car ahead (m/s: the
+    recorded one of this place, else opp_at_lead_k() * plan reached by braking at OPP_AT_B).'''
+    h, Nn= G['h'], G['nn']
+    s0= dfs % G['len']
+    j0= min(Nn - 1, int(s0 // h))
+    n= min(Nn, int(OPP_AT_LOOK // h) + 2)
+    J= [(j0 + i) % Nn for i in range(n)]
+    vp= [max(OPP_QL_VMIN, G['v'][j]) for j in J]
+    c= []
+    for j, v in zip(J, vp):
+        r= rec.get(int(j*h // OPP_FR_STEP)) if rec else None
+        c.append(r if r is not None else opp_at_lead_k(v)*v)
+    bl= 2.0*OPP_AT_B*h
+    for i in range(n - 2, -1, -1):
+        c[i]= min(c[i], math.sqrt(c[i + 1]*c[i + 1] + bl))
+    fg= G.get('f')
+    return (j0*h - s0, h, [G['lane'][j] for j in J], [G['kp'][j] for j in J],
+            [1.0]*n if fg is None else [fg[j] for j in J], vp, c)
+
+def opp_at_sim(P, prof, v, ds, vo, q_t, lim, t_move, slow):
+    '''Spec 0047: both cars over the next opp_at_t s. We (speed v, m/s) drive the planned line shifted by q_t (within
+    +-lim; slower where that is tighter, opp_ql_grip) with our acceleration (OPP_FR_*), but stay behind the car
+    until the sideways move is done (t_move s). It starts ds m ahead at vo and drives at most the speeds of
+    opp_at_profile(), speeding up by opp_at_lead_a of ours at its speed (slow: it keeps vo). Returns
+    (gain, t_pass, t_reach, x0, x1): the largest lead of our tail on its nose minus opp_at_m (m, >= 0 = passed), when (s,
+    None = never), when we reach its tail (s, None), our way from then until the pass / the end (m).'''
+    d0, h, lane, kp, f, vp, c= prof
+    n= len(vp)
+    cap= []
+    gr= P['opp_ql_grip']
+    for i in range(n):
+        x= vp[i]
+        if kp[i] != 0.0:
+            s= opp_shift(lane[i], q_t, lim) - lane[i]
+            k= kp[i] / max(0.3, 1.0 - kp[i]*s)
+            if abs(k) > abs(kp[i])*(1.0 + OPP_QL_KREL):
+                x= min(x, path_vlim(P, k, f[i]*gr))
+        cap.append(x)
+    for i in range(n - 2, -1, -1):
+        if cap[i] > cap[i + 1]:
+            cap[i]= min(cap[i], math.sqrt(cap[i + 1]*cap[i + 1] + 2.0*opp_ql_brake(P, cap[i + 1])*h))
+    ln, dt, ka= P['opp_len'], OPP_AT_DT, P['opp_at_lead_a']
+    xu, xh, vu, vh, t= 0.0, ds, max(1.0, v), max(0.0, vo), 0.0
+    best, x0, x1, tr, tp= -OPP_INF, None, 0.0, None, None
+    for _ in range(int(P['opp_at_t'] / dt)):
+        t+= dt
+        a= min(OPP_FR_AMAX, OPP_FR_POW / vu) - OPP_FR_DRAG*vu*vu
+        vu= max(1.0, min(vu + a*dt, max(cap[min(n - 1, int((xu - d0) / h))], vu - OPP_FR_LEAD_BMAX*dt)))
+        if not slow:
+            w= max(5.0, vh)
+            a= ka*(min(OPP_FR_AMAX, OPP_FR_POW / w) - OPP_FR_DRAG*w*w)
+            vh= max(0.0, min(vh + a*dt, max(c[min(n - 1, int((xh - d0) / h))], vh - OPP_FR_LEAD_BMAX*dt)))
+        xu+= vu*dt
+        xh+= vh*dt
+        g= xu - xh
+        if tr is None and g > -ln - P['opp_gap']:
+            tr, x0= t, xu
+        if t < t_move and g > -ln and ds > ln:
+            xu, vu, g= xh - ln, min(vu, max(1.0, vh)), -ln      # still behind it: held up
+        g-= ln + P['opp_at_m']
+        if g > best:
+            best= g
+        if tp is None:
+            x1= xu
+            if g >= 0.0:
+                tp= t
+    return best, tp, tr, x0, x1
+
+def opp_at_corner(prof):
+    '''Spec 0047: (distance to our next braking point, distance to the slowest point of that corner (m), planned
+    speed there (m/s)) from the profile of opp_fr_profile(); None if there is none within it.'''
+    u= prof['u']
+    n, i= len(u), 0
+    while i < n - 1 and u[i + 1] >= u[i] - 0.3:
+        i+= 1
+    if i >= n - 1:
+        return None
+    j= i
+    while j < n - 1 and u[j + 1] <= u[j]:
+        j+= 1
+    return i*OPP_FR_STEP, j*OPP_FR_STEP, u[j]
+
+def opp_at_room(n_line, lim, sd, need, x0, x1):
+    '''Spec 0047: True if the planned line leaves room for the shift `need` (m toward side sd) all the way from
+    x0 to x1 m ahead (beside the car).'''
+    if need <= 0.0:
+        return True
+    while True:
+        if lim - sd*n_line(x0) < need:
+            return False
+        if x0 >= x1:
+            return True
+        x0= min(x1, x0 + OPP_FR_STEP)
+
+def att_cols(st):
+    '''Spec 0047, --log: TelemetryLogger.ATT_COLUMNS of this step.'''
+    a= tuple(st.get('att_diag') or ())
+    return a + ('',)*(13 - len(a)) + (st.get('off_mode', ''), 2 if st.get('rival', 0) > 0 else 1 if st.get('near', 0) > 0 else '')
+
+def opp_bnd_move(prev, want, free, step):
+    '''Spec 0045 (D): upper bound of the commanded line moved from prev (None = none) toward `want`
+    (OPP_INF = none) by at most `step` m; `free` = the line without it (a new bound starts there, one that
+    has gone is dropped there). Returns the bound or None.'''
+    if want >= OPP_INF:
+        if prev is None or prev + step >= free:
+            return None
+        return prev + step
+    if prev is None:
+        prev= max(free, want)
+    return clip(want, prev - step, prev + step)
+
 def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     '''Spec 0041: opponent logic of one step (state in st['opp']). Returns (adj, vlim):
-    adj = (q, lo, hi, lim, hw) for opp_line() (m, frame of the commanded line) or None (line
+    adj = (q, lo, hi, lim, hw, off) for opp_line() (m, frame of the commanded line) or None (line
     untouched), vlim = target speed limit (km/h) or None. Without a car within opp_range and
     with no line offset left it returns (None, None) at once and keeps no state (driver unchanged).
     1. Each sector with a car closer than opp_range gives a car: the sector centre gives its along-track
@@ -3028,7 +3486,19 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
        least the car's distance + opp_len + opp_gap + opp_ql_need; while q or q_t != 0 the speed is
        capped by opp_ql_cap() on the line shifted by the predicted offset. The offset moves at
        opp_q_rate (back to the line slower at speed: opp_q_v0) with its rate changing by at most
-       opp_q_acc (S-shaped moves; off when <= 0).'''
+       opp_q_acc (S-shaped moves; off when <= 0).
+    8. Free pace (spec 0045, opp_free > 0.5, planned line G): 2 uses opp_fr_limit(); 3 takes a car only when
+       we catch it within opp_fr_tc s (pace ratio, opp_fr_profile()) or the limit holds us back, and gives
+       an overtake up that did not come closer for opp_fr_give s; the bounds of 4 move at opp_bnd_rate.
+    9. Late offset (spec 0046, opp_sh > 0.5 on top of 8): 3 starts an overtake only when we catch the car
+       within the time of the sideways move + opp_sh_t or are held back by it, and if opp_sh_room(); the
+       offset is an OppOffset (smaller ahead of the edge), q moves at opp_sh_rate / opp_sh_back with
+       opp_sh_acc.
+    10. Attack with a chance (spec 0047, opp_at > 0.5 on top of 9): the simulation opp_at_sim() for each free side
+       decides: 3 starts an overtake when it ends in a pass and the move is due (we reach the car within the time
+       of the move + opp_sh_t), gives it up when the pass fails by more than opp_at_keep for OPP_AT_LOST steps
+       (not with the car less than opp_at_commit ahead); the slow corner rule and "held back" no longer count.
+       A slow car (opp_at_slow) is driven around by the rule of 9. O['rec']: speeds of the cars ahead by place.'''
     o= S.get('opponents')
     O= st.get('opp')
     rng= P['opp_range']
@@ -3040,6 +3510,7 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     if not dets and (O is None or O['q'] == 0.0):
         if O is not None:
             O['cars'], O['side']= [], 0
+            O['hi_e']= O['lo_e']= O['off']= None    # specs 0045, 0046
         st['opp_diag']= None
         return None, None
     if O is None:
@@ -3116,7 +3587,12 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
             raw= (m['d'] - d) / OPP_DT
             cl= raw if m['cl'] is None else m['cl'] + P['opp_filt']*(raw - m['cl'])
         cars.append({'i': i, 'd': d, 'ds': ds, 'n': clip(n, lo, hi), 'lo': lo, 'hi': hi, 'cl': cl,
-                     'cos': max(0.5, abs(math.cos(ac)))})
+                     'cos': max(0.5, abs(math.cos(ac))),
+                     'rho': None if m is None else m['rho'], 'tc': OPP_INF,    # spec 0045
+                     'age': 0 if m is None else m['age'] + 1,                  # spec 0047: steps tracked,
+                     'vop': None if m is None else m.get('vo'),                # its speed last step,
+                     'acc': 0.0 if m is None else m['acc'],                    # acceleration (filtered),
+                     'rel': 0 if m is None else m['rel']})                     # last clearly ahead 1 / behind -1
     O['cars']= cars
     start= S.get('distRaced', 0.0) < P['opp_start_dist']
     wl= P['opp_lane_w'] + (P['opp_start_w'] if start else 0.0)
@@ -3131,23 +3607,96 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     qp_on= P['opp_ql_pass'] > 0.5 and G is not None
     ql_slope= max(0.0, P['opp_q_rate']) / max(v, OPP_QL_VMIN)   # m of offset per m driven
     ql_ok, ql_cap= None, None
+    # Spec 0045: profile ahead, pace ratio and time to catch of every car ahead.
+    fr= P['opp_free'] > 0.5 and G is not None and plan is not None
+    sh= fr and P['opp_sh'] > 0.5    # spec 0046
+    fr_tc, fr_lim= fr and P['opp_fr_tc'] > 0 or sh, fr and P['opp_fr_b'] > 0
+    prof= opp_fr_profile(P, plan, dfs, v) if (fr_tc or fr_lim) and cars else None
+    off= None                       # spec 0046: offset ahead, the one of the last step while q is kept
+    if sh:
+        lim= max(0.0, lim - P['opp_sh_ev']*v)
+        off= O.get('off') if q != 0.0 else None
+    def n_q(ds):                    # our line at ds with the offset now
+        if off is None:
+            return opp_shift(n_line(ds), q, lim)
+        return n_line(ds) + off(ds + v*OPP_DT, 0.0)
+    at= P['opp_at'] if sh else 0.0      # spec 0047
+    corner= opp_at_corner(prof) if at > 0 and prof is not None else None
+    ex= 0.0                         # spec 0047: extra time gap into a corner while waiting behind a car
+    if at > 0.5 and P['opp_ex_t'] > 0 and O['side'] == 0 and corner is not None and corner[0] <= 0.5*v:
+        ex= P['opp_ex_t']
+    at_acc= max(0.1, P['opp_sh_acc'])
+    if at > 0 and P['opp_at_lat'] > 0:
+        # Spec 0047: lateral grip left by the planned curve here (and a moment ahead) for moving the offset.
+        for s in (0.0, 0.3*v):
+            j, _, _= path_at(G, dfs + s)
+            at_acc= min(at_acc, P['opp_at_lat']*(path_alat(P, v, G['f'][j] if G.get('f') else 1.0) - v*v*abs(G['kp'][j])))
+        at_acc= max(OPP_AT_ACC_MIN, at_acc)
     # 2. Following limit.
-    nq0= opp_shift(n_line(0.0), q, lim)
+    nq0= n_q(0.0)
     vlim, lead_f= None, None
     for c in cars:
         c['vo']= v if c['cl'] is None else max(0.0, v - c['cl'] / c['cos'])
         if c['ds'] <= P['opp_len']:
+            if fr_lim and c['ds'] > OPP_FR_DS_IN and c['cl'] is not None and abs(c['n'] - y) < OPP_FR_N_IN:
+                # Spec 0045 (B): bumper to bumper (spec 0041 had no limit here: we kept pushing it).
+                vs= max(0.0, c['vo'] - OPP_FR_V_IN)
+                if vlim is None or vs < vlim:
+                    vlim, lead_f= vs, c
             continue
-        nm= opp_shift(n_line(c['ds']), q, lim) + (y - nq0)*math.exp(-c['ds'] / OPP_JOIN)
+        if fr_tc and c['cl'] is not None:
+            rho= c['vo'] / opp_fr_at(prof['u'], c['ds'])
+            c['rho']= rho if c['rho'] is None else c['rho'] + OPP_FR_RHO*(rho - c['rho'])
+            c['tc']= (opp_fr_at(prof['t'], c['ds'] - P['opp_len'] - P['opp_gap'])*c['rho'] / (1.0 - c['rho'])
+                      if c['rho'] < 1.0 - OPP_FR_EPS else OPP_INF)
+        nm= n_q(c['ds']) + (y - nq0)*math.exp(-c['ds'] / OPP_JOIN)
+        if at > 0.5 and P['opp_at_pred'] > 0 and O['side'] != 0 and c['cl'] is not None and c['cl'] > 0.5:
+            # Spec 0047: where the line will be when we reach it, the overtake's move going on meanwhile.
+            t= min(2.0, max(0.0, c['ds'] - P['opp_len'] - P['opp_gap']) / c['cl'])
+            nm+= O['side']*clip(P['opp_at_pred']*t*min(P['opp_sh_rate'], 0.5*at_acc*t), 0.0, max(0.0, (O['qt'] - q)*O['side']))
         if c['hi'] < nm - wl or c['lo'] > nm + wl:
             continue
         # Only possibly in our lane (its best estimate is not): stopping distance only, no time gap
         # (the sector cannot place a car 20+ m ahead within a lane; closer, it can).
         t= tg if abs(c['n'] - nm) < wl else 0.0
         g= c['ds'] - P['opp_len'] - P['opp_gap']
-        vs= max(0.0, -b*t + math.sqrt(max(0.0, (b*t)**2 + 2.0*b*g + c['vo']**2)))
+        if fr_lim:
+            vs= opp_fr_limit(P, prof, c['ds'] - (ex*c['vo'] if t > 0 else 0.0), c['vo'], t)
+        else:
+            vs= max(0.0, -b*t + math.sqrt(max(0.0, (b*t)**2 + 2.0*b*g + c['vo']**2)))
         if vlim is None or vs < vlim:
             vlim, lead_f= vs, c
+    if at > 0:
+        # Spec 0047: speeds of the cars ahead by place, cars passed, the two-car simulation.
+        rec= O.setdefault('rec', {})
+        for c in cars:
+            if c['vop'] is not None:
+                c['acc']+= 0.1*(clip((c['vo'] - c['vop']) / OPP_DT, -30.0, 30.0) - c['acc'])
+            if abs(c['ds']) > 0.6*P['opp_len'] and abs(c['ds']) < OPP_AT_REC_D:
+                r= 1 if c['ds'] > 0 else -1
+                if c['rel']*r < 0:
+                    O['np']= O.get('np', 0) - r
+                c['rel']= r
+            if P['opp_at_rec'] > 0.5 and c['age'] >= OPP_AT_AGE and P['opp_len'] < c['ds'] < OPP_AT_REC_D and c['vo'] > OPP_QL_VMIN:
+                rec[int(((dfs + c['ds']) % L) // OPP_FR_STEP)]= c['vo']
+        O['at_k']= O.get('at_k', 0) - 1
+        if O['at_k'] <= 0 or O.get('at_c') is None:
+            O['at_k'], O['at_c'], O['at_p']= OPP_AT_EVERY, {}, None
+
+        def at_eval(c, sd, nt, nl):
+            key= (sd, c['i'])
+            res= O['at_c'].get(key)
+            if res is None:
+                if O['at_p'] is None:
+                    O['at_p']= opp_at_profile(P, G, dfs, rec)
+                pr= O['at_p']
+                vh= pr[5][min(len(pr[5]) - 1, int((c['ds'] - pr[0]) / pr[1]))]
+                slow= c['age'] >= OPP_AT_AGE and c['vo'] < P['opp_at_slow']*vh and c['acc'] < OPP_AT_SLOW_A
+                tm= max(0.0, (c['n'] - nl - q)*sd + wl)
+                tm= max(tm / max(0.1, P['opp_sh_rate']), 2.0*math.sqrt(tm / at_acc)) + 0.2
+                res= O['at_c'][key]= opp_at_sim(P, pr, v, c['ds'], c['vo'], nt - nl, lim, tm, slow) + (slow, c['vo'] / vh)
+            return res
+    at_s, at_r, at_l= 0, None, None
     # 3. Overtaking.
     side, q_t, lead= 0, 0.0, None
     d_slow, slow_done= None, False
@@ -3158,17 +3707,41 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
             nl= n_line(c['ds'])
             if c['hi'] < nl - wl or c['lo'] > nl + wl:
                 continue
-            if ((c['cl'] is not None and c['cl'] > P['opp_pass_cl']) or O['side'] != 0
-                    or (c is lead_f and vlim*3.6 < v_react)):
+            if G is None and O['side'] == 0 and P['opp_at'] > 0.5 and P['opp_at_nomap'] > 0 and c['vo'] >= P['opp_at_nomap']*v:
+                continue        # spec 0047: no plan to simulate with: only clearly slower cars
+            if at > 0.5:        # spec 0047: the simulation decides below
+                slower= c['age'] >= OPP_AT_AGE or O['side'] != 0
+            elif sh:            # spec 0046: whether it is time to move is decided below
+                slower= c['tc'] < OPP_SH_TC or O['side'] != 0
+            elif fr_tc:         # spec 0045: an obstacle only when we are about to catch it
+                slower= c['tc'] < P['opp_fr_tc']*(OPP_FR_KEEP if O['side'] != 0 else 1.0)
+            else:
+                slower= (c['cl'] is not None and c['cl'] > P['opp_pass_cl']) or O['side'] != 0
+            if slower or (c is lead_f and vlim*3.6 < v_react):
                 lead= c
+        if fr and P['opp_fr_give'] > 0:
+            # Spec 0045 (C): an overtake that does not come closer is given up, then a pause.
+            if O.get('cool', 0) > 0:
+                O['cool']-= 1
+                lead= None
+            elif lead is None or O['side'] == 0:
+                O['near'], O['stall']= None, 0
+            elif O.get('near') is None or lead['ds'] < O['near'] - 1.0 or lead['ds'] > O['near'] + 20.0:
+                O['near'], O['stall']= lead['ds'], 0     # (or another car)
+            else:
+                O['stall']+= 1
+                if O['stall']*OPP_DT > P['opp_fr_give'] and lead['ds'] > P['opp_commit']:
+                    O['cool'], O['near'], O['stall']= int(P['opp_fr_cool'] / OPP_DT), None, 0
+                    lead= None
         if lead is not None:
             nl= n_line(lead['ds'])
             best= None
+            pw= P['opp_fr_pass_w'] if fr and P['opp_fr_pass_w'] > 0 else P['opp_pass_w']
             # Once the line has moved, the side is kept (no swinging from one side to the other).
             sides= (O['side'],) if O['side'] != 0 and q*O['side'] > OPP_SIDE_LOCK else (1, -1)
             for sd in sides:
                 # Target beside the car; at most to the edge (lim), if that still clears its best estimate.
-                nt= clip(lead['hi'] + P['opp_pass_w'] if sd > 0 else lead['lo'] - P['opp_pass_w'], -lim, lim)
+                nt= clip(lead['hi'] + pw if sd > 0 else lead['lo'] - pw, -lim, lim)
                 if (nt - lead['n'])*sd < wl:
                     continue
                 blocked= False
@@ -3184,13 +3757,26 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
                 if blocked:
                     continue
                 cost= abs(nt - nl) - (OPP_SIDE_HYST if sd == O['side'] else 0.0)
+                if at > 0.5:
+                    # Spec 0047: simulate the overtake on this side; room all along the way beside the car.
+                    r= at_eval(lead, sd, nt, nl)
+                    if P['opp_sh_fit'] > 0.5 and r[3] is not None and \
+                            (O['side'] == 0 or lead['ds'] > P['opp_at_commit']) and \
+                            not opp_at_room(n_line, lim, sd, (lead['n'] - nl)*sd + wl, r[3], r[4]):
+                        continue
+                    cost+= P['opp_sh_rate']*(P['opp_at_t'] + 2.0 if r[1] is None else r[1])
+                    if best is None or cost < best[0]:
+                        at_r= r
+                elif sh and P['opp_sh_fit'] > 0.5 and (O['side'] == 0 or lead['ds'] > P['opp_commit']) and \
+                        not opp_sh_room(P, prof, n_line, lim, sd, (lead['n'] - nl)*sd + wl, lead):
+                    continue        # spec 0046: no room beside it until we are past
                 if best is None or cost < best[0]:
                     best= (cost, sd, nt)
             # Slow corner ahead: start / go on only if our tail passes its nose before it
             # (at the closing speed now); within opp_commit the overtake goes on anyway.
             d_slow, slow_done= opp_slow_dist(P, plan, dfs, speed, v_react), True
             stop= False
-            if d_slow is not None and (O['side'] == 0 or lead['ds'] > P['opp_commit']):
+            if d_slow is not None and at <= 0.5 and (O['side'] == 0 or lead['ds'] > P['opp_commit']):
                 need= v*(lead['ds'] + P['opp_len'] + P['opp_gap']) / max(0.5, lead['cl'] or 0.0)
                 stop= need > d_slow
             if stop and qp_on and best is not None:
@@ -3201,6 +3787,52 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
                 stop= not ql_ok
             if stop:
                 best= None
+            if at > 0.5:
+                at_l= lead
+                if best is None:
+                    at_s= -1
+            if at > 0.5 and best is not None and not at_r[5]:
+                # Spec 0047: start / go on only with a chance.
+                due= abs(best[2] - nl - q) / max(0.1, P['opp_sh_rate']) + P['opp_sh_t']
+                gain, tp, tr= at_r[:3]
+                if O['side'] != 0:
+                    at_s= O.get('at_s', 1)
+                    O['at_n']= O.get('at_n', 0) + 1
+                    if lead['ds'] <= P['opp_at_commit'] or gain >= -P['opp_at_keep'] or \
+                            (at_s == 3 and O['at_n'] < OPP_AT_XP_MIN):
+                        O['lost']= 0
+                    else:
+                        O['lost']= O.get('lost', 0) + 1
+                        if O['lost'] > OPP_AT_LOST:
+                            best, stop, at_s= None, True, 0
+                elif tr is not None and tr <= due and tp is not None and gain >= P['opp_at_need']:
+                    at_s= 1
+                elif P['opp_xp'] > 0 and lead['ds'] <= OPP_AT_XP_DS:
+                    if 'xp' not in O:
+                        O['xp']= random.Random(int(P['opp_xp_seed']))
+                    if O['xp'].random() < P['opp_xp']*OPP_DT:
+                        at_s= 3
+                if at_s <= 0:
+                    best, stop= None, True
+                elif O['side'] == 0:
+                    O['lost'], O['at_n'], O['at_s']= 0, 0, at_s
+            elif sh and best is not None:
+                # Spec 0046: not before the move is due (held back by the car: now).
+                due= abs(best[2] - nl - q) / max(0.1, P['opp_sh_rate']) + P['opp_sh_t']
+                if at > 0.5:
+                    at_s= O['at_s']= 2      # spec 0047: a slow car
+                if lead is lead_f and vlim*3.6 < v_react or lead['ds'] <= P['opp_commit']:
+                    O['lost']= 0
+                elif O['side'] == 0:
+                    O['lost']= 0
+                    if lead['tc'] > due:
+                        best, stop= None, True
+                elif lead['tc'] > OPP_SH_KEEP*due:
+                    O['lost']= O.get('lost', 0) + 1
+                    if O['lost'] > OPP_SH_LOST:
+                        best, stop= None, True
+                else:
+                    O['lost']= 0
             if best is not None:
                 side, q_t= best[1], best[2] - nl
                 O['hold']= OPP_HOLD
@@ -3208,6 +3840,35 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
                 side, q_t= O['side'], O['qt']   # no side free for a moment: keep the target
                 O['hold']-= 1
     O['side'], O['qt']= side, q_t
+    if at > 0 and not offtrack:
+        # Spec 0047: --log of the decision (opp_at <= 0.5: of the rule of spec 0046 with the simulation beside it).
+        if at_l is None:
+            for c in cars:
+                if 0.0 < c['ds'] <= P['opp_pass_dist'] and (at_l is None or c['ds'] < at_l['ds']):
+                    nl= n_line(c['ds'])
+                    if c['hi'] >= nl - wl and c['lo'] <= nl + wl:
+                        at_l= c
+            if at_l is not None:
+                at_s= 4 if side != 0 else 0
+        if at_l is not None and at <= 0.5:
+            nl= n_line(at_l['ds'])
+            for sd in (1, -1) if side == 0 else (side,):
+                nt= clip(at_l['hi'] + P['opp_pass_w'] if sd > 0 else at_l['lo'] - P['opp_pass_w'], -lim, lim)
+                if (nt - at_l['n'])*sd >= wl:
+                    r= at_eval(at_l, sd, nt, nl)
+                    if at_r is None or r[0] > at_r[0]:
+                        at_r= r
+        if at_l is not None:
+            if side == 0 and at_s > 0:
+                at_s= 0                 # (gave up this step)
+            cv= (lambda x: '' if x is None else float(x))
+            st['att_diag']= (
+                (at_s,) + (('', '', '') if at_r is None else tuple(cv(x) for x in at_r[:3]))
+                + (('', '', '') if corner is None else (corner[0], corner[1], corner[2]*3.6))
+                + (at_l['n'], lim - at_l['hi'], at_l['lo'] + lim, at_l['vo']*3.6, '' if at_r is None else at_r[6],
+                   O.get('np', 0)))
+        else:
+            st['att_diag']= ('',)*12 + (O.get('np', 0),)
     # 4. Cars alongside.
     lo_b, hi_b= -OPP_INF, OPP_INF
     if not offtrack:
@@ -3225,6 +3886,19 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
             lo_b= min(lo_b, max(lim, y))
         if lo_b > hi_b:
             lo_b= hi_b= 0.5*(lo_b + hi_b)
+    side_l, side_r= hi_b < OPP_INF, lo_b > -OPP_INF     # a car alongside left / right
+    if fr and P['opp_bnd_rate'] > 0:
+        # Spec 0045 (D): the bounds follow at opp_bnd_rate (the interval of a car ahead flickers between
+        # sides from step to step; the commanded line jumped by metres with it).
+        sb= P['opp_bnd_rate']*OPP_DT
+        n_a, n_b= n_q(0.0), n_q(OPP_FR_LD)
+        hb= opp_bnd_move(O.get('hi_e'), hi_b, max(n_a, n_b), sb)
+        lb= opp_bnd_move(O.get('lo_e'), -lo_b, max(-n_a, -n_b), sb)     # lower bound: mirrored
+        if hb is not None and lb is not None and -lb > hb:
+            hb= 0.5*(hb - lb)
+            lb= -hb
+        O['hi_e'], O['lo_e']= hb, lb
+        hi_b, lo_b= OPP_INF if hb is None else hb, -OPP_INF if lb is None else -lb
     # 6. Opponent net (spec 0042): corrections of q_t and of the following limit, speed cap.
     nn= None
     if P['opp_nn'] > 0.5 and cars and not offtrack:
@@ -3248,8 +3922,8 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
         if plan is not None:
             k0= math.tanh(OPP_NN_K*map_interp(plan, plan['kappa'], dfs))
             k1= math.tanh(OPP_NN_K*map_interp(plan, plan['kappa'], dfs + OPP_NN_AHEAD))
-        x= fx + [1.0 if hi_b < OPP_INF else 0.0,                # car alongside left
-                 1.0 if lo_b > -OPP_INF else 0.0,               # car alongside right
+        x= fx + [1.0 if side_l else 0.0,                        # car alongside left
+                 1.0 if side_r else 0.0,                        # car alongside right
                  clip(speed / 300.0, 0.0, 1.5),
                  0.0 if d_slow is None else math.exp(-d_slow / OPP_NN_SLOW),
                  k0, k1, clip(tpos, -2.0, 2.0), clip(q / 5.0, -2.0, 2.0), clip(q_t / 5.0, -2.0, 2.0),
@@ -3266,11 +3940,19 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     rate= max(0.0, P['opp_q_rate'])
     if P['opp_q_v0'] > 0 and abs(q_t) < abs(q) and speed > P['opp_q_v0']:
         rate*= P['opp_q_v0'] / speed    # spec 0043: way back to the line, slower at speed
+    if fr and P['opp_fr_back'] > 0 and q_t == 0.0:
+        rate= P['opp_fr_back']          # spec 0045 (C): way back to the line
+    elif fr and P['opp_fr_q_rate'] > 0 and q_t != 0.0:
+        rate= P['opp_fr_q_rate']
+    acc= P['opp_q_acc']
+    if sh:                              # spec 0046
+        rate, acc= max(0.1, P['opp_sh_rate'] if q_t != 0.0 else P['opp_sh_back']), P['opp_sh_acc']
+        if at > 0.5:
+            acc= at_acc                 # spec 0047
     step= rate*OPP_DT
     e= q_t - q
-    if P['opp_q_acc'] > 0:
+    if acc > 0:
         # Spec 0043: the rate of the offset changes by at most opp_q_acc (no step in the lateral speed).
-        acc= P['opp_q_acc']
         qv= O.get('qv', 0.0)
         want= clip(math.copysign(math.sqrt(2.0*acc*abs(e)), e), -rate, rate)
         qv= clip(want, qv - acc*OPP_DT, qv + acc*OPP_DT)
@@ -3280,18 +3962,23 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     else:
         dq= clip(e, -step, step)
         qv= 0.0
-    if (dq > 0 and hi_b < OPP_INF) or (dq < 0 and lo_b > -OPP_INF):
+    if (dq > 0 and side_l) or (dq < 0 and side_r):
         dq, qv= 0.0, 0.0        # no move toward a car alongside
     q+= dq
     O['q']= q
-    if P['opp_q_acc'] > 0:
+    if acc > 0:
         O['qv']= qv
+    if sh:
+        # Spec 0046: the offset ahead, shrinking before the edge (from here on for the steering and (Q)).
+        off= O['off']= (OppOffset(P, G, dfs, o_line, blend, lim, q, q_t, abs(qv) / max(v, OPP_QL_VMIN), v,
+                                  PATH_CHK_AHEAD if v > 50.0 else 8.0*v + 60.0)
+                        if q != 0.0 or q_t != 0.0 else None)
     if ql_on and (q != 0.0 or q_t != 0.0 or lo_b > -OPP_INF or hi_b < OPP_INF) and not offtrack:
         # Spec 0043 (Q): speed for the line shifted by the predicted offset (and kept off cars alongside),
         # braking distance ahead.
         look= min(PATH_CHK_AHEAD, v*max(0.0, P['opp_ql_t']) + v*v / (2.0*opp_ql_brake(P, 0.0)) + 2.0*G['h'])
         ql_cap= opp_ql_cap(P, opp_ql_scan(P, G, dfs, q, q_t, lim, look, rate / max(v, OPP_QL_VMIN), lo_b, hi_b,
-                                          v*OPP_QL_SIDE_T), v)
+                                          v*OPP_QL_SIDE_T, off), v)
     lead_d= lead if lead is not None else lead_f
     st['opp_diag']= (len(cars), '' if lead_d is None else lead_d['ds'],
                      '' if lead_d is None or lead_d['cl'] is None else lead_d['cl'],
@@ -3299,7 +3986,7 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
                      '' if lo_b <= -OPP_INF else lo_b, '' if hi_b >= OPP_INF else hi_b)
     adj= None
     if q != 0.0 or lo_b > -OPP_INF or hi_b < OPP_INF:
-        adj= (q, lo_b, hi_b, lim, hw)
+        adj= (q, lo_b, hi_b, lim, hw, off)
     vl= None if vlim is None else vlim*3.6
     if nn is not None:
         st['opp_diag']+= tuple(nn)
@@ -3311,6 +3998,8 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     if ql_cap is not None:
         vl= ql_cap if vl is None else min(vl, ql_cap)
     st['opp_diag']+= ('' if ql_cap is None else ql_cap, '' if ql_ok is None else int(ql_ok))
+    if fr_tc and lead_d is not None and lead_d['rho'] is not None:
+        st['opp_diag']+= (min(lead_d['tc'], 999.0), lead_d['rho'])     # spec 0045
     return adj, vl
 
 def drive_example(c, params=None):
@@ -3331,7 +4020,9 @@ def drive_example(c, params=None):
     map_on= P['map_on'] > 0.5
     if learning or map_on:      # spec 0044: damage from contacts is no event of the learning below
         contact_observe(st, P, S)
-    if learning:                # spec 0020: lap / bad-event bookkeeping
+    if P['learn_rival'] > 0.5 or P['off_soft'] > 0:
+        rival_observe(st, P, S)     # spec 0047
+    if learning:               # spec 0020: lap / bad-event bookkeeping
         learn_observe(st, P, S, st['reverse'] > 0)
     if map_on:                  # spec 0026: track map, grip factors, plan per lap
         map_observe(st, P, S, st['reverse'] > 0)
@@ -3339,6 +4030,8 @@ def drive_example(c, params=None):
         st['diag']= None
     if 'opp_diag' in st:        # spec 0041: likewise
         st['opp_diag']= None
+    if 'att_diag' in st:        # spec 0047: likewise
+        st['att_diag']= None
 
     # -- Stuck detection -> drive in reverse for a while --
     if st['reverse'] <= 0:
@@ -3387,7 +4080,19 @@ def drive_example(c, params=None):
     v_target= math.sqrt(max(0.0, v2)) * 3.6        # km/h
     v_target-= P['curv_speed_gain'] * abs(ray_deg)
     plan= map_valid(st, S) if map_on else None
-    if plan is not None:
+    soft= off_soft_plan(st, P, S) if map_on and abs(tpos) > 1.0 and P['off_soft'] > 0 else None    # spec 0047
+    if 'off_mode' in st or soft is not None:
+        st['off_mode']= int(soft is not None)
+    if soft is not None:
+        # Spec 0047: harmless trip over the edge -> planned line and speed (with a margin) as on the track.
+        plan= soft
+        v_plan= map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead'])
+        v_plan= min(v_plan, map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead']
+                                       + max(0.0, speed) / 3.6*max(0.0, P['path_brake_t'])))
+        v_chk= path_check_speed(P, plan, S.get('distFromStart', 0.0), speed) if P['path_chk_b'] > 0 else None
+        v_target= (v_plan if v_chk is None else min(v_plan, v_chk)) * P['off_k'] * max(
+            0.2, 1.0 - P['off_kd']*(abs(tpos) - 1.0)*0.5*plan['path']['w'])
+    elif plan is not None:
         # Spec 0026: the planned speed replaces the reactive target, but may
         # exceed it by at most map_margin (something unexpected in view).
         v_plan= map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead'])
@@ -3405,7 +4110,7 @@ def drive_example(c, params=None):
             v_chk= path_check_speed(P, plan, S.get('distFromStart', 0.0), speed)
             if v_chk is not None:
                 v_target= min(v_target, v_chk)
-    if learning:
+    if learning and soft is None:
         # Spec 0020: respect the speed caps learned on earlier laps.
         v_learn= learn_speed(st, P, S.get('distFromStart', 0.0))
         if v_learn is not None:
@@ -3422,7 +4127,7 @@ def drive_example(c, params=None):
             v_target= min(v_target, v_vert)
     v_target= clip(v_target, P['v_min'], P['v_max'])
     offtrack= abs(tpos) > 1.0
-    if offtrack:
+    if offtrack and soft is None:
         v_target= min(v_target, P['offtrack_speed'])
     # Wall guard (spec 0019): near the edge and still moving outward -> slow
     # down below the current speed and steer back toward the centre.
@@ -3485,6 +4190,12 @@ def drive_example(c, params=None):
         over= abs(ep) - P['path_err_slow']
         if over > 0:
             v_target= min(v_target, max(SLIP_MIN_SPEED, speed - P['path_err_drop']*over))
+    if (on_path is not None and opp_adj is not None and not offtrack and P['opp_at'] > 0.5 and P['opp_err_drop'] > 0
+            and abs(on_path[1]) >= PATH_IN_KMIN and speed > SLIP_MIN_SPEED):
+        # Spec 0047: pushed wide on the shifted line in a corner -> slow down (no such slowdown on our own line).
+        over= -st['path']['diag'][1]*math.copysign(1.0, on_path[1]) - P['opp_err_slow']
+        if over > 0:
+            v_target= min(v_target, max(SLIP_MIN_SPEED, speed - P['opp_err_drop']*over))
     if opp_vlim is not None:
         v_target= min(v_target, opp_vlim)   # spec 0041: stop in time behind a car in our lane
     if on_path is not None and st.get('diag') is not None:
@@ -3540,6 +4251,8 @@ def drive_example(c, params=None):
     if brake > 0 and speed > P['brake_smooth_speed']:
         brake= min(brake, P['brake_max_hs'],
                    st.get('brake_prev', 0.0) + P['brake_rate_max'])
+    if soft is not None:
+        accel= min(accel, P['off_acc'])     # spec 0047
     st['brake_prev']= brake
     R['accel']= accel
     R['brake']= brake
@@ -3630,9 +4343,11 @@ class Perturb():
             N['track']= [x*g(1.0, p['noise_track']) if x >= 0 else x for x in N['track']]
         return N
 
-    def respond(self, C, resync=False):
+    def respond(self, C, resync=False, skip=False):
         '''Send the action of this step (C.R) with the configured delay / timeouts / steer gain /
         stalls; resync -> client_resync (spec 0038): no answer if newer sensors are waiting.
+        skip -> echo_resync (spec 0046) leaves this answer out: the server reads the oldest one of the
+        simulated queue, the delay gets a step shorter.
         Returns False if the answer was not sent because of resync.'''
         if not C.so:
             return True
@@ -3670,6 +4385,11 @@ class Perturb():
             self.stalls+= 1
             time.sleep(max(0.0, p['stall_s']))
         self.step+= 1
+        if skip:
+            if self.lag == 0:
+                return True         # nothing queued: the server times out and repeats the last action
+            self.lag-= 1
+            self.msgs.pop()         # the answer left out never reaches the queue
         if resync and server_waiting(C):
             return False
         self.last= msg
@@ -3679,6 +4399,54 @@ class Perturb():
             print('Error sending to server: %s' % (emsg,))
             sys.exit(-1)
         return True
+
+class EchoSync():
+    '''Spec 0046 (echo_resync): finds a lasting delay of the answers from the gear echo and tells which
+    answers to leave out. A gear commanded with the answer to sensors k is in sensors k+1; with d old
+    answers waiting in the server's queue it is in k+1+d. The server reads one answer per step, so d
+    answers not sent empty the queue (no timeout: it still has an old answer to read on those steps).'''
+    def __init__(self):
+        self.gear= None         # gear of the last answer sent, None = unknown
+        self.want= None         # gear of a shift waited for
+        self.age= 0             # steps since that command
+        self.quiet= 0           # answers sent since the last change of the commanded gear
+        self.skip= 0            # answers still to leave out
+        self.fails= 0           # re-syncs since the last shift on time
+        self.count= 0           # re-syncs done
+        self.skipped= 0         # answers left out
+
+    def sensors(self, gear):
+        '''New sensor packet with this gear: True -> do not send the answer to it.'''
+        if self.want is not None:
+            self.age+= 1
+            if gear == self.want:
+                late= self.age - 1
+                self.want= None
+                if late == 0:
+                    self.fails= 0
+                elif self.fails < ECHO_FAILS:
+                    self.fails+= 1
+                    self.count+= 1
+                    self.skip= late
+            elif self.age > ECHO_LOOK:
+                self.want= None
+        if self.skip > 0:
+            self.skip-= 1
+            self.skipped+= 1
+            return True
+        return False
+
+    def answer(self, gear_now, gear_cmd, sent):
+        '''The answer of this step: gear in the sensors, gear commanded, sent or not.'''
+        if not sent:
+            self.gear= self.want= None      # the server repeats / reads an older one: wait for the next shift
+            return
+        self.quiet+= 1
+        if self.gear is not None and gear_cmd != self.gear:
+            # Only single shifts count: in a crash several follow each other and the gearbox skips steps.
+            self.want= gear_cmd if self.quiet > ECHO_QUIET and gear_cmd != gear_now else None
+            self.age= self.quiet= 0
+        self.gear= gear_cmd
 
 def server_waiting(C):
     '''Spec 0038: True if a newer packet from the server is already waiting (the server timed out
@@ -3718,9 +4486,12 @@ def main():
         print('perturb: %s' % json.dumps(pert.p, sort_keys=True))
     resync= C.params['client_resync'] > 0.5
     resyncs= 0                  # answers not sent by client_resync
+    echo= EchoSync() if C.params['echo_resync'] > 0.5 else None     # spec 0046
     try:
         for step in range(C.maxSteps,0,-1):
             C.get_servers_input()
+            if C.so is None and not C.S.d:
+                break           # spec 0045: race stopped before the first state packet, nothing to drive on
             t0= time.perf_counter()
             if pert is None:
                 drive_example(C)
@@ -3730,18 +4501,27 @@ def main():
                 drive_example(C)
                 C.S.d= S_true
             t_drive= (time.perf_counter() - t0)*1000.0
+            skip= echo is not None and C.so is not None and echo.sensors(C.S.d.get('gear'))  # spec 0046
+            sent= not skip
             if pert is not None:
-                if not pert.respond(C, resync):
+                if not pert.respond(C, resync, skip):
                     resyncs+= 1
+                    sent= False
+            elif skip:
+                pass            # spec 0046: an old answer is still in the server's queue
             elif resync and C.so is not None and server_waiting(C):
                 resyncs+= 1     # spec 0038: the server already moved on, this answer would be late
+                sent= False
             else:
                 C.respond_to_server()
+            if echo is not None and C.so is not None:
+                echo.answer(C.S.d.get('gear'), C.R.d['gear'], sent)
             # After a server shutdown C.so is None and S.d is stale: skip it.
             if logger is not None and C.so is not None:
                 ds= C.__dict__.get('_drive_state', {})
                 logger.log(C.S.d, C.R.d, ds.get('diag'), tuple(ds.get('mapdb_diag', ('', '', '', ''))) + (t_drive,),
-                           ds.get('opp_diag'), ds['contact']['diag'] if 'contact' in ds else '')
+                           ds.get('opp_diag'), ds['contact']['diag'] if 'contact' in ds else '',
+                           '' if sent else 2 if skip else 1, att_cols(ds))
     finally:
         # Runs on normal end, server shutdown and Ctrl+C alike.
         if logger is not None:
@@ -3750,6 +4530,9 @@ def main():
             print('client_resync: %d answers not sent (server already timed out)%s' % (
                 resyncs, '' if pert is None else '; perturb stalls %d, holds %d, timeout events %d, final delay %d'
                 % (pert.stalls, pert.holds, pert.lag_events, pert.lag)))
+        if echo is not None:    # spec 0046
+            print('echo_resync: %d lasting delays removed (%d answers not sent)%s' % (
+                echo.count, echo.skipped, ', then no more: every shift was late' if echo.fails >= ECHO_FAILS else ''))
     C.shutdown()
 
 if __name__ == "__main__":
