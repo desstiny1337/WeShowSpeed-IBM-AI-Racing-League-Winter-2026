@@ -392,6 +392,18 @@ DEFAULT_PARAMS= {
     'map_vert_crest': 27.364936153379688,      # m/s^2, highest downward acceleration allowed over a crest (0 = off).
     'map_vert_w': 2.0047524350217176,          # m, half width of the second difference of z (TORCS profile steps are 2-20 m).
     'map_vert_lead': 51.2941865979914,       # m, the cap speed is reached this far before the capped bin (braking done before it).
+    # -- Prepared corrections of known tracks (spec 0049, tune_bins()). maps/track_tune.json (built by
+    #    tools/tune_tracks.py from many solo races) holds for a track of the database a few points along the lap
+    #    with a grip factor (corner speed), a braking factor and a change of path_margin. They act only on plans
+    #    from the database map (map_db 2) of a recognised track that has an entry; any other track is
+    #    driven as before. map_tune 0 -> off (spec 0048 as is). --
+    'map_tune': 1.0,            # 0..1, weight of the corrections (1 = as prepared, 0.5 = half way from spec 0048).
+    'map_tune_k': 0.97,         # safety: grip factor of corrected plans times this (0.97 = 3 % less grip asked).
+    'map_tune_up': 0.0,         # map_learn_up times this on a corrected track (it is at the limit already: the
+                                # learning may only lower the grip after errors and take that back).
+    'map_tune_q': 1.0,          # > 0.5 -> while the line is shifted for another car (rival_observe()) the speeds of a
+                                # corrected track are those of spec 0048 on the same line where the corrected ones are
+                                # higher: they were found for the line without a shift.
     # -- Opponents (spec 0041, opp_step()). The 'opponents' sensor (36 sectors of 10 deg, distance of
     #    the nearest car between centres) is turned into cars in the track frame: along-track distance
     #    ds (m, > 0 = ahead), an interval of lateral positions (the sector is 10 deg wide, so a car far
@@ -643,6 +655,8 @@ MAPDB_NO_PLAN= ('dirt/',)  # recognised but no database plan: loose surface (fri
                            # 1.0-1.25 on road tracks), the plan's grip model is for asphalt.
 MAPDB_LEN_MAX= 10000.0     # m, no database plan on longer tracks (spring 22 km: the spec 0026 part of
                            # the plan, map_plan(), takes ~25 ms in one step -> server timeouts).
+MAPTUNE_FILE= os.path.join(os.path.dirname(os.path.abspath(__file__)), 'maps', 'track_tune.json')  # spec 0049
+MAPTUNE= None              # corrections loaded by maptune_load() (dict name -> entry), {} = none.
 MAPDB= None                # database loaded by mapdb_load() (dict name -> track), {} = none.
 
 # == Vertical profile (spec 0032, used only when map_vert_a or map_vert_crest > 0) ==
@@ -2124,14 +2138,14 @@ def path_run(gen):
         return done.value
 
 def path_line(cx, cy, nx, ny, nmax):
-    '''Spec 0027: path_line_gen() in one go (offline use / tests).'''
-    return path_run(path_line_gen(cx, cy, nx, ny, nmax))
+    '''Spec 0027: path_line_gen() in one go (offline use / tests); nmax = one limit (m).'''
+    return path_run(path_line_gen(cx, cy, nx, ny, [nmax]*len(cx)))
 
 def path_line_gen(cx, cy, nx, ny, nmax):
     '''Spec 0027 (generator: yields every PATH_WORK_STEP node updates, returns
     the lanes): minimum-curvature line through a closed ring of nodes. Node i
-    moves along its unit normal (nx, ny) by lane[i] in -nmax..nmax (m, > 0 =
-    left) from its centre-line point (cx, cy). Relaxation as in the K1999 TORCS
+    moves along its unit normal (nx, ny) by lane[i] in -nmax[i]..nmax[i] (m, > 0 =
+    left; spec 0049: one limit per node) from its centre-line point (cx, cy). Relaxation as in the K1999 TORCS
     robot (R. Coulom): each node in turn gets the curvature of the circle through
     it and its two neighbours equal to the length-weighted mean of the
     neighbours' curvatures (at the minimum of sum kappa^2 the curvature is linear
@@ -2200,10 +2214,11 @@ def path_line_gen(cx, cy, nx, ny, nmax):
                 if not 0.0 < t < 1.0:
                     continue
                 n= n0 - target*t*(1.0 - t)*d2*sq(d2) / (2.0*den)
-                if n > nmax:
-                    n= nmax
-                elif n < -nmax:
-                    n= -nmax
+                nm= nmax[i]
+                if n > nm:
+                    n= nm
+                elif n < -nm:
+                    n= -nm
                 lane[i]= n
                 px[i]= cxi + n*nxi
                 py[i]= cyi + n*nyi
@@ -2225,10 +2240,13 @@ def map_plan_job(M, P, width):
     f_of= dict(M['f'])
     yield
     res= yield from path_plan_gen(plan['kappa'], plan['n'], plan['binw'], plan['len'],
-                                  plan['last'], width, P, f_of)
+                                  plan['last'], width, P, f_of, M.get('tune'))
     if res is not None:
         v, bind, line, path= res
         plan= dict(plan, v=[x*3.6 for x in v], bind=bind, line=line, path=path)
+        if path.get('alt') is not None:     # spec 0049
+            va, vn, fa= path['alt']
+            plan['alt']= dict(plan, v=[x*3.6 for x in va], path=dict(path, v=vn, f=fa))
     return plan
 
 def path_check_speed(P, plan, dfs, speed):
@@ -2256,13 +2274,51 @@ def path_check_speed(P, plan, dfs, speed):
             best= x
     return math.sqrt(best)*3.6
 
-def path_plan_gen(ks, N, binw, L, last, width, P, f_of):
+def path_brake_gen(P, kp, ds, fn, v, bf=None):
+    '''Spec 0027 (generator): steps 4 and 5 of path_plan_gen() on the speeds v (m/s, changed in place) of the nodes:
+    kp = path curvature, ds = segment lengths, fn = grip factors; spec 0049: bf = braking factors or None.'''
+    Nn= len(v)
+    e= clip(P['path_ellipse'], 0.0, 1.0)
+    i_min= min(range(Nn), key=lambda j: v[j])
+    yield
+    for t in range(1, Nn):
+        if t % PATH_CHUNK == 0:
+            yield
+        j= (i_min - t) % Nn
+        v1= v[(j + 1) % Nn]
+        k= 0.5*(abs(kp[j]) + abs(kp[(j + 1) % Nn]))
+        r= min(1.0, v1*v1*k / max(path_alat(P, v1, fn[j]), 1e-6))
+        a= min(P['path_b0'] + P['path_b2']*v1*v1, P['path_bmax'])
+        a*= max(PATH_ELLIPSE_MIN, 1.0 - e + e*math.sqrt(1.0 - r*r))
+        if bf is not None:
+            a*= bf[j]                       # spec 0049
+        vb= math.sqrt(v1*v1 + 2.0*max(0.0, a)*ds[j])
+        if vb < v[j]:
+            v[j]= vb
+    if P['path_acc0'] > 0:
+        for t in range(Nn - 1):
+            if t % PATH_CHUNK == PATH_CHUNK - 1:
+                yield
+            j= (i_min + t) % Nn
+            v0= v[j]
+            k= 0.5*(abs(kp[j]) + abs(kp[(j + 1) % Nn]))
+            r= min(1.0, v0*v0*k / max(path_alat(P, v0, fn[j]), 1e-6))
+            a= min(P['path_acc0'], P['path_power'] / max(v0, 1.0)) - PATH_DRAG*v0*v0
+            a*= max(PATH_ELLIPSE_MIN, 1.0 - e + e*math.sqrt(1.0 - r*r))
+            va= math.sqrt(max(0.0, v0*v0 + 2.0*a*ds[j]))
+            if va < v[(j + 1) % Nn]:
+                v[(j + 1) % Nn]= va
+
+def path_plan_gen(ks, N, binw, L, last, width, P, f_of, tune=None):
     '''Spec 0027 (generator: yields about every PATH_WORK_STEP units of work, so
     one step never carries the whole plan): line and speed profile from the map.
     ks = centre-line curvature per bin (1/m), N bins of binw m (the last one
     `last` m), L = track length, width = track width estimate (m), f_of = learned
     grip factor per bin (spec 0026). Returns (v per bin (m/s), bind per bin,
     line per bin (trackPos units), geometry G for path_steer()) or None.
+    Spec 0049: tune = (braking factor per bin, change of path_margin per bin (m), grip factors in f_of that come
+    from the corrections per bin) or None; with it G['alt'] = (v per bin, v per node, grip factor per node) without the
+    corrections that make the car faster, on the same line (map_tune_q).
     1. Centre line: heading and position integrated over the bins (heading at the
        start line 0, the map's own frame). The heading change over the lap must
        be within PATH_CLOSE_MAX of k*2*pi; the rest is spread over the bins in
@@ -2321,7 +2377,11 @@ def path_plan_gen(ks, N, binw, L, last, width, P, f_of):
         ny.append(math.cos(ths[b]))
     hw= 0.5*width
     yield
-    lane= yield from path_line_gen(cx, cy, nx, ny, max(0.0, hw - P['path_margin']))
+    if tune is None:
+        nmax= [max(0.0, hw - P['path_margin'])]*Nn
+    else:
+        nmax= [max(0.0, hw - P['path_margin'] - tune[1][min(N - 1, j*m)]) for j in range(Nn)]
+    lane= yield from path_line_gen(cx, cy, nx, ny, nmax)
     yield
     px= [cx[j] + lane[j]*nx[j] for j in range(Nn)]
     py= [cy[j] + lane[j]*ny[j] for j in range(Nn)]
@@ -2342,34 +2402,7 @@ def path_plan_gen(ks, N, binw, L, last, width, P, f_of):
             bn[j]= True
         else:
             v[j]= vmax
-    e= clip(P['path_ellipse'], 0.0, 1.0)
-    i_min= min(range(Nn), key=lambda j: v[j])
-    yield
-    for t in range(1, Nn):
-        if t % PATH_CHUNK == 0:
-            yield
-        j= (i_min - t) % Nn
-        v1= v[(j + 1) % Nn]
-        k= 0.5*(abs(kp[j]) + abs(kp[(j + 1) % Nn]))
-        r= min(1.0, v1*v1*k / max(path_alat(P, v1, fn[j]), 1e-6))
-        a= min(P['path_b0'] + P['path_b2']*v1*v1, P['path_bmax'])
-        a*= max(PATH_ELLIPSE_MIN, 1.0 - e + e*math.sqrt(1.0 - r*r))
-        vb= math.sqrt(v1*v1 + 2.0*max(0.0, a)*ds[j])
-        if vb < v[j]:
-            v[j]= vb
-    if P['path_acc0'] > 0:
-        for t in range(Nn - 1):
-            if t % PATH_CHUNK == PATH_CHUNK - 1:
-                yield
-            j= (i_min + t) % Nn
-            v0= v[j]
-            k= 0.5*(abs(kp[j]) + abs(kp[(j + 1) % Nn]))
-            r= min(1.0, v0*v0*k / max(path_alat(P, v0, fn[j]), 1e-6))
-            a= min(P['path_acc0'], P['path_power'] / max(v0, 1.0)) - PATH_DRAG*v0*v0
-            a*= max(PATH_ELLIPSE_MIN, 1.0 - e + e*math.sqrt(1.0 - r*r))
-            va= math.sqrt(max(0.0, v0*v0 + 2.0*a*ds[j]))
-            if va < v[(j + 1) % Nn]:
-                v[(j + 1) % Nn]= va
+    yield from path_brake_gen(P, kp, ds, fn, v, None if tune is None else [tune[0][min(N - 1, j*m)] for j in range(Nn)])
     G= {'len': L, 'h': h, 'nn': Nn, 'w': width, 'cx': cx, 'cy': cy, 'th': cth,
         'lane': lane, 'kp': kp, 'v': v, 'f': fn}   # 'f': grip factor per node (spec 0043)
     vb_, bb_, lb_= [0.0]*N, [False]*N, [0.0]*N
@@ -2381,6 +2414,23 @@ def path_plan_gen(ks, N, binw, L, last, width, P, f_of):
         vb_[b]= v[j] + t*(v[j1] - v[j])
         bb_[b]= bn[j] if t < 0.5 else bn[j1]
         lb_[b]= (lane[j] + t*(lane[j1] - lane[j])) / hw
+    if tune is not None and P['map_tune_q'] > 0.5:
+        # Spec 0049: the speeds for a shifted line.
+        yield
+        fa= [min(fn[j], fn[j] / tune[2][min(N - 1, j*m)]) for j in range(Nn)]
+        va= []
+        for j in range(Nn):
+            if j % PATH_CHUNK == PATH_CHUNK - 1:
+                yield
+            va.append(min(vmax, path_vlim(P, kp[j], fa[j])))
+        yield from path_brake_gen(P, kp, ds, fa, va, [min(1.0, tune[0][min(N - 1, j*m)]) for j in range(Nn)])
+        vab= []
+        for b in range(N):
+            if b % PATH_CHUNK == 0:
+                yield
+            j, t, _= path_at(G, b*binw + 0.5*(binw if b < N - 1 else last))
+            vab.append(va[j] + t*(va[(j + 1) % Nn] - va[j]))
+        G['alt']= (vab, va, fa)
     return vb_, bb_, lb_, G
 
 def path_at(G, s):
@@ -2596,11 +2646,19 @@ def map_observe(st, P, S, reversing):
             f= M['f']
             for b in M['bad']:
                 f[b]= max(MAP_F_MIN, f.get(b, 1.0)*(1.0 - P['map_learn_down']))
-            if P['map_learn_up'] > 0:
+            up= P['map_learn_up']
+            f_max= MAP_F_MAX
+            if tune_on(st, P):
+                # Spec 0049: the prepared plan is at the limit already, only what errors took comes back.
+                if P['map_tune_up'] <= 0:
+                    f_max= 1.0
+                else:
+                    up*= P['map_tune_up']
+            if up > 0:
                 nb= len(plan['bind'])   # spec 0030: a plan of another source may have one bin less
                 for b, ratio in M['ratio'].items():
                     if b < nb and b not in M['bad'] and plan['bind'][b] and ratio >= MAP_AT_LIMIT:
-                        f[b]= min(MAP_F_MAX, f.get(b, 1.0)*(1.0 + P['map_learn_up']))
+                        f[b]= min(f_max, f.get(b, 1.0)*(1.0 + up))
         M['bad']= set()
         M['ratio']= {}
         src= mapdb_source(st, P, M) if db_on else M   # spec 0030: own map or the database map
@@ -2914,6 +2972,10 @@ def mapdb_plan_job(D, t, P, M):
                         vc.append(v)
     D['M']= {'acc': acc, 'track_len': L, 'n': N}
     D['vert']= (vs, vc, binw, L) if vs else None
+    if P['map_tune'] > 0 and D['track'] in MAPTUNE:     # no entry -> not one step different from spec 0048
+        yield
+        D['tune']= tune_bins(D['track'], N, binw, L, P)     # spec 0049, a step of its own (a few ms)
+        yield
     Md= mapdb_map(D, P, M)
     yield
     if P['path_on'] > 0.5:
@@ -2925,12 +2987,65 @@ def mapdb_plan_job(D, t, P, M):
 def mapdb_map(D, P, M):
     '''Spec 0030: the database map in the form map_plan() takes: its bins, its
     length, and the grip factors of the own map M times map_db_grip (M['f'] itself
-    if map_db_grip = 1).'''
+    if map_db_grip = 1). Spec 0049: with prepared corrections of the track the grip factors
+    are multiplied by them ('tune' = the braking factors and margins for path_plan_gen()).'''
     g= P['map_db_grip']
     f= M['f']
+    T= D.get('tune')
+    if T is not None:
+        f= {b: g*f.get(b, 1.0)*T[0][b] for b in range(D['M']['n'])}
+        return {'acc': D['M']['acc'], 'track_len': D['M']['track_len'], 'f': f, 'tune': (T[1], T[2], T[0])}
     if g != 1.0:
         f= {b: g*f.get(b, 1.0) for b in range(D['M']['n'])}
     return {'acc': D['M']['acc'], 'track_len': D['M']['track_len'], 'f': f}
+
+def maptune_load(path=None):
+    '''Spec 0049: read the prepared track corrections (default MAPTUNE_FILE) into the module global MAPTUNE:
+    {name: {'len': lap length (m), 's': points along the lap (m, rising), 'f': grip factor, 'b': braking factor,
+    'm': change of path_margin (m) at the points}}. Missing / unreadable file or a bad entry -> without it.'''
+    global MAPTUNE
+    T= {}
+    try:
+        with open(path or MAPTUNE_FILE, encoding='utf-8') as fh:
+            data= json.load(fh)['tracks']
+        for name, t in data.items():
+            e= {k: [float(x) for x in t[k]] for k in ('s', 'f', 'b', 'm')}
+            e['len']= float(t['len'])
+            n= len(e['s'])
+            if (n > 0 and all(len(e[k]) == n for k in ('f', 'b', 'm')) and 0.0 <= e['s'][0] and e['s'][-1] < e['len']
+                    and all(a < b for a, b in zip(e['s'], e['s'][1:])) and min(e['f'] + e['b']) > 0
+                    and all(math.isfinite(x) for k in ('f', 'b', 'm') for x in e[k])):
+                T[name]= e
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        T= {}
+    MAPTUNE= T
+    return T
+
+def tune_bins(name, N, binw, L, P):
+    '''Spec 0049: prepared corrections of track `name` per map bin: (grip factors, braking factors, changes of
+    path_margin (m)), linear between the points around the lap, weighted by map_tune (0 = none, 1 = full), the
+    grip also times map_tune_k. None if the track has no entry (or one for another lap length).'''
+    e= (MAPTUNE if MAPTUNE is not None else maptune_load()).get(name)
+    if e is None or abs(e['len'] - L) > MAPDB_LEN_TOL:
+        return None
+    w= clip(P['map_tune'], 0.0, 1.0)
+    s, n= e['s'], len(e['s'])
+    out= [[], [], []]
+    for b in range(N):
+        x= min(L, (b + 0.5)*binw)
+        i= bisect.bisect_right(s, x) - 1    # -1: before the first point, between the last one and it
+        j= (i + 1) % n
+        span= (s[j] - s[i]) % L or L
+        t= ((x - s[i]) % L) / span
+        for o, k, one in zip(out, 'fbm', (1.0, 1.0, 0.0)):
+            o.append(one + w*(e[k][i] + t*(e[k][j] - e[k][i]) - one))
+    out[0]= [x*P['map_tune_k'] for x in out[0]]
+    return out
+
+def tune_on(st, P):
+    '''Spec 0049: True while the plans come from the database with prepared corrections.'''
+    D= st.get('mapdb')
+    return P['map_tune'] > 0 and D is not None and D['state'] == 'on' and D.get('tune') is not None
 
 def mapdb_drop(st, P, M, D, why):
     '''Spec 0030: stop using the database (state 'off'). If the plan in use came
@@ -4134,12 +4249,14 @@ def drive_example(c, params=None):
     v_target= math.sqrt(max(0.0, v2)) * 3.6        # km/h
     v_target-= P['curv_speed_gain'] * abs(ray_deg)
     plan= map_valid(st, S) if map_on else None
+    if plan is not None and st.get('rival', 0) > 0 and plan.get('alt') is not None:
+        plan= plan['alt']           # spec 0049: line shifted for another car -> speeds without the corrections
     soft= off_soft_plan(st, P, S) if map_on and abs(tpos) > 1.0 and P['off_soft'] > 0 else None    # spec 0047
     if 'off_mode' in st or soft is not None:
         st['off_mode']= int(soft is not None)
     if soft is not None:
         # Spec 0047: harmless trip over the edge -> planned line and speed (with a margin) as on the track.
-        plan= soft
+        plan= soft.get('alt') or soft
         v_plan= map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead'])
         v_plan= min(v_plan, map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead']
                                        + max(0.0, speed) / 3.6*max(0.0, P['path_brake_t'])))
@@ -4532,11 +4649,15 @@ def main():
     # Spec 0030: read the track map database before connecting (not during the race:
     # a slow step makes the server time out). Missing file -> {} (driver as before).
     mapdb_load()
+    maptune_load()              # spec 0049
     C= Client() # Port from -p/--port (default 3001); Client(p=3001) overrode -p.
     params_src= C.paramsFile if C.paramsFile else 'defaults'
     print('params (%s): %s' % (params_src, json.dumps(C.params, sort_keys=True)))
     if C.params['map_on'] > 0.5 and C.params['map_db'] > 0.5:
         print('track map database: %d tracks (%s)' % (len(MAPDB), MAPDB_FILE))
+        if C.params['map_tune'] > 0:
+            print('prepared corrections: %d tracks, weight %g, grip * %g (%s)' % (
+                len(MAPTUNE), C.params['map_tune'], C.params['map_tune_k'], MAPTUNE_FILE))
     logger= TelemetryLogger(C.logFile) if C.logFile else None
     if logger is not None:
         logger.params_note= params_src
