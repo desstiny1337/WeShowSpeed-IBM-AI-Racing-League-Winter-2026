@@ -16,6 +16,10 @@ correction is not better than none (spec 0048) in --check races per condition, o
 
 `check` compares tune files on many conditions, `merge` puts the results of `search` into one file.
 
+Spec 0050 (second pass, from the units of 0049 with --start): --exit adds a 6th number x (grip after the apex / before),
+--below sets the entry field 'below' (the plan may then slow the car more than map_below under the reactive target),
+--wide lets the line go closer to the edge; the acceptance against --ref only weakens a unit back to its start.
+
 Linux only (network namespaces: every race has its own port 3001), inside the TORCS image:
   python3 tools/tune_tracks.py search --track corkscrew --out DIR [--gens 30 --lam 48 --workers 80 --seed 1]
   python3 tools/tune_tracks.py check --tracks corkscrew,forza --tune none,maps/track_tune.json --out DIR
@@ -40,11 +44,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CODE = os.path.dirname(HERE)
 CAR_XML = '/usr/local/torcs/share/games/torcs/cars/car1-ow1/car1-ow1.xml'
 
-KEYS = ('f', 'b', 'm_in', 'm_apex', 'm_out')
-SIGMA = (0.07, 0.10, 0.35, 0.35, 0.35)      # first standard deviation of a unit's numbers
-LOW = (0.60, 0.50, -1.10, -1.10, -1.10)     # path_margin 2.29 m - 1.1 = car centre 1.2 m from the edge (half width 1 m)
-HIGH = (1.80, 1.60, 1.50, 1.50, 1.50)
-NONE = (1.0, 1.0, 0.0, 0.0, 0.0)
+KEYS = ('f', 'b', 'm_in', 'm_apex', 'm_out', 'x')   # x (spec 0050) = grip factor after the apex / before it
+SIGMA = (0.07, 0.10, 0.35, 0.35, 0.35, 0.05)        # first standard deviation of a unit's numbers
+LOW = [0.60, 0.50, -1.10, -1.10, -1.10, 0.70]       # path_margin 2.29 m - 1.1 = car centre 1.2 m from the edge (half width 1 m)
+HIGH = [1.80, 1.60, 1.50, 1.50, 1.50, 1.50]
+NONE = (1.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 HYST = 6.0                  # km/h, a slow point of the plan is a minimum this much below its neighbours
 SPLIT = 160.0               # m, longer slow stretches (within HYST of the minimum) are cut into several units
 RAMP = 15.0                 # m, f and b change over +-this around a boundary between units
@@ -81,7 +85,7 @@ def driver():
 
 # ---------------------------------------------------------------- units of a track
 
-def units(d, name):
+def units(d, name, hyst=HYST, split=SPLIT):
     """[(s0, apex, s1)] of the track, m along the lap (s1 may run past the line): a stretch from the end of the fast
     part before a slow point of the plan (spec 0048 defaults) to that of the next one."""
     d.mapdb_load()
@@ -97,12 +101,12 @@ def units(d, name):
         if not up:
             if v[i] < v[m]:
                 m = i
-            elif v[i] > v[m] + HYST:
+            elif v[i] > v[m] + hyst:
                 mins.append(m)
                 up, top = True, i
         elif v[i] >= v[top]:
             top = i                 # the last bin of the fast part: braking starts here
-        elif v[i] < v[top] - HYST:
+        elif v[i] < v[top] - hyst:
             tops.append(top)
             up, m = False, i
     out = []
@@ -112,13 +116,13 @@ def units(d, name):
         return a * bw - min(20.0, 0.5 * ((a - p) % N) * bw)
     for k, m in enumerate(mins):
         lo = hi = m
-        while (m - lo) * bw < 2000 and v[(lo - 1) % N] < v[m] + HYST:
+        while (m - lo) * bw < 2000 and v[(lo - 1) % N] < v[m] + hyst:
             lo -= 1
-        while (hi - m) * bw < 2000 and v[(hi + 1) % N] < v[m] + HYST:
+        while (hi - m) * bw < 2000 and v[(hi + 1) % N] < v[m] + hyst:
             hi += 1
         s0 = bound(k)
         s1 = s0 + ((bound((k + 1) % len(mins)) - s0) % (N * bw) or N * bw)
-        n = max(1, int(round((hi - lo) * bw / SPLIT)))
+        n = max(1, int(round((hi - lo) * bw / split)))
         e0 = s0 + ((lo * bw - s0) % L)
         cut = [s0] + [e0 + (hi - lo) * bw * j / n for j in range(1, n)] + [s1]
         for j in range(n):
@@ -127,26 +131,52 @@ def units(d, name):
     return out, L
 
 
-def entry(U, L, X):
-    """Track entry of track_tune.json from the units and their numbers."""
+def full(x):
+    """Unit numbers of a spec 0049 result (5) as 6."""
+    return list(x) + list(NONE[len(x):])
+
+
+def entry(U, L, X, opt=None):
+    """Track entry of track_tune.json from the units and their numbers; opt = {'k':, 'below':} or None."""
     pts = {}
+    X = [full(x) for x in X]
 
     def put(s, f, b, m):
         pts[round(s % L, 1)] = (f, b, m)
     n = len(U)
     for i, (s0, ap, s1) in enumerate(U):
-        f, b, mi, ma, mo = X[i]
-        fp, bp, mp = X[i - 1][0], X[i - 1][1], X[i - 1][4]
+        f, b, mi, ma, mo, x = X[i]
+        fp, bp, mp = X[i - 1][0] * X[i - 1][5], X[i - 1][1], X[i - 1][4]
         r = min(RAMP, 0.2 * (ap - s0))
         rn = min(RAMP, 0.2 * (U[(i + 1) % n][1] - U[(i + 1) % n][0]), 0.2 * (s1 - ap))
         put(s0 - min(r, 0.2 * (U[i - 1][2] - U[i - 1][1])), fp, bp, 0.5 * (mp + mi))
         put(s0 + r, f, b, mi if ap - s0 < 120 else 0.5 * (mp + mi))
         put(ap - min(60.0, 0.5 * (ap - s0)), f, b, mi)
         put(ap, f, b, ma)
-        put(ap + min(60.0, 0.5 * (s1 - ap)), f, b, mo)
+        r1, r2 = min(RAMP, 0.2 * (s1 - ap)), min(60.0, 0.5 * (s1 - ap))
+        if x != 1.0:
+            put(ap + r1, f * x, b, ma + r1 / r2 * (mo - ma))
+        put(ap + r2, f * x, b, mo)
     s = sorted(pts)
-    return {'len': round(L, 3), 's': s, 'f': [round(pts[x][0], 4) for x in s], 'b': [round(pts[x][1], 4) for x in s],
-            'm': [round(pts[x][2], 3) for x in s]}
+    e = {'len': round(L, 3), 's': s, 'f': [round(pts[x][0], 4) for x in s], 'b': [round(pts[x][1], 4) for x in s],
+         'm': [round(pts[x][2], 3) for x in s]}
+    return dict(e, **(opt or {}))
+
+
+def sample(U, L, e):
+    """Unit numbers for other units U that come close to the entry e."""
+    s, n = e['s'], len(e['s'])
+
+    def at(k, x):
+        x %= L
+        i = bisect.bisect_right(s, x) - 1
+        j = (i + 1) % n
+        return e[k][i] + ((x - s[i]) % L) / ((s[j] - s[i]) % L or L) * (e[k][j] - e[k][i])
+    out = []
+    for s0, ap, s1 in U:
+        a, o = ap - min(60.0, 0.5 * (ap - s0)), ap + min(60.0, 0.5 * (s1 - ap))
+        out.append([at('f', ap), at('b', ap), at('m', a), at('m', ap), at('m', o), at('f', o) / at('f', ap)])
+    return out
 
 
 # ---------------------------------------------------------------- one race
@@ -282,6 +312,7 @@ class Unit():
         self.m = [((x0 or NONE)[i] - NONE[i]) / SIGMA[i] for i in range(n)]
         self.C = [[float(i == j) for j in range(n)] for i in range(n)]
         self.sig = 1.0
+        self.exit = False           # search the grip factor after the apex as well
         self.ps = [0.0] * n
         mu = lam // 2
         w = [math.log(mu + 0.5) - math.log(i + 1) for i in range(mu)]
@@ -293,7 +324,10 @@ class Unit():
         self.chi = math.sqrt(n) * (1 - 1.0 / (4 * n) + 1.0 / (21 * n * n))
 
     def real(self, z):
-        return [min(HIGH[i], max(LOW[i], NONE[i] + SIGMA[i] * z[i])) for i in range(self.n)]
+        x = [min(HIGH[i], max(LOW[i], NONE[i] + SIGMA[i] * z[i])) for i in range(self.n)]
+        if not self.exit:
+            x[5] = 1.0
+        return x
 
     def ask(self, rng):
         A = chol(self.C)
@@ -333,15 +367,15 @@ def merge_cost(cs):
     return 0.5 * sum(cs) / len(cs) + 0.5 * max(cs)
 
 
-def evaluate(pool, wd, track, U, L, cands, conds, seeds, laps, tag):
-    """cands = list of unit numbers or None (spec 0048). Returns per candidate {(cond, seed): stretches or None}, with the
-    race results in ['races']."""
+def evaluate(pool, wd, track, U, L, cands, conds, seeds, laps, tag, opt=None):
+    """cands = list of unit numbers, None (spec 0048) or a track entry (dict). Returns per candidate
+    {(cond, seed): (race result, stretches or None)}; opt = extra fields of the entries."""
     jobs, idx = [], []
     for k, X in enumerate(cands):
         tf = None
         if X is not None:
             tf = '%s/%s_%d.json' % (wd, tag, k)
-            write(tf, {'format': 1, 'tracks': {track: entry(U, L, X)}})
+            write(tf, {'format': 1, 'tracks': {track: X if isinstance(X, dict) else entry(U, L, X, opt)}})
         for cn in conds:
             for sd in (seeds if CONDS[cn][1] else seeds[:1]):
                 idx.append((k, cn, sd))
@@ -380,8 +414,16 @@ def summary(ev):
 def search(a):
     d = driver()
     track = a.track if '/' in a.track else 'road/' + a.track
-    U, L = units(d, track)
+    U, L = units(d, track, a.hyst, a.split)
     nu = len(U)
+    for i in (2, 3, 4):
+        LOW[i] = -a.wide
+    HIGH[0], opt = a.fmax, ({} if a.below is None else {'below': a.below})
+    conds = tuple(a.conds.split(','))
+    ref = None
+    if a.ref:
+        with open(a.ref) as f:
+            ref = json.load(f)['tracks'][track]
     wd = os.path.abspath(a.tmp or a.out + '/tmp_' + track.replace('/', '_'))
     os.makedirs(wd, exist_ok=True)
     os.makedirs(a.out, exist_ok=True)
@@ -395,49 +437,64 @@ def search(a):
     x0 = [None] * nu
     if a.start:
         with open(a.start) as f:
-            x0 = json.load(f)['units']
+            r = json.load(f)
+        if [round(u[1]) for u in r['U']] == [round(u[1]) for u in U]:
+            x0 = [full(x) for x in r['units']]
+        else:
+            x0 = sample(U, L, entry(r['U'], L, r['units']))
     elif a.x0:
-        x0 = [[float(v) for v in a.x0.split(',')]] * nu
+        x0 = [full([float(v) for v in a.x0.split(',')])] * nu
     es = [Unit(a.lam, x0[u]) for u in range(nu)]
-    if a.start:
-        for e in es:
-            e.sig = 0.5
+    for e in es:
+        e.sig = a.sigma0 or (0.5 if a.start else 1.0)
+        e.exit = a.exit
     say('%s: %d units %s' % (track, nu, ' '.join('%.0f/%.0f/%.0f' % u for u in U)))
     pool = ThreadPoolExecutor(a.workers)
     for g in range(a.gens):
         t = time.time()
         Z = [[e.ask(rng) for e in es] for _ in range(a.lam)]
         cands = [[es[u].real(z[u]) for u in range(nu)] for z in Z] + [[e.real(e.m) for e in es]]
-        ev = evaluate(pool, wd, track, U, L, cands, SEARCH, [a.seed * 1000 + g], a.laps, 'g')
+        ev = evaluate(pool, wd, track, U, L, cands, conds, [a.seed * 1000 + g], a.laps, 'g', opt)
         C = [unit_costs(x, nu, a.laps) for x in ev]
         for u in range(nu):
             es[u].tell([z[u] for z in Z], [C[k][u] for k in range(a.lam)])
         say('gen %d %.0f s: mean of the search: cost %.3f %s | sig %s' % (g, time.time() - t, sum(C[-1]), summary(ev[-1]),
                                                                        ' '.join('%.2f' % e.sig for e in es)))
-        write(res, {'track': track, 'len': L, 'U': U, 'units': [e.real(e.m) for e in es], 'gen': g})
-    # Acceptance per unit: against spec 0048 (all units NONE) on fresh seeds and more conditions; again until nothing changes.
+        write(res, {'track': track, 'len': L, 'U': U, 'units': [e.real(e.m) for e in es], 'gen': g, 'opt': opt})
+    # Acceptance per unit: against --ref or spec 0048 (all units NONE) on fresh seeds and more conditions; again until
+    # nothing changes. With --below the plan is obeyed everywhere, so a weak unit asks for less grip and earlier braking;
+    # otherwise it goes back towards none.
     X = [e.real(e.m) for e in es]
-    conds = SEARCH + ('slow', 'grip+', 'steer+', 'steer-')
+    conds += tuple(c for c in SEARCH + ('slow', 'grip+', 'steer+', 'steer-') if c not in conds)
     seeds = [900000 + a.seed * 100 + i for i in range(a.check)]
     for it in range(4):
-        base, new = evaluate(pool, wd, track, U, L, [None, X], conds, seeds, a.laps, 'a')
+        base, new = evaluate(pool, wd, track, U, L, [ref, X], conds, seeds, a.laps, 'a', opt)
         cb, cn = unit_costs(base, nu, a.laps), unit_costs(new, nu, a.laps)
 
         def bad(ev, u):             # damage / off track of the unit's stretch, mean over the races
             q = [K_DAMAGE * s[u][1] + K_OFF * s[u][2] + LOST * max(0, a.laps - s[u][5]) for _, s in ev.values() if s]
             return sum(q) / max(1, len(q)) + LOST * sum(s is None for _, s in ev.values())
-        say('check %d: spec 0048 %s' % (it, summary(base)))
+        say('check %d: %s %s' % (it, 'reference' if ref else 'spec 0048', summary(base)))
         say('         corrected %s' % summary(new))
-        drop = [u for u in range(nu) if tuple(X[u]) != NONE and (cn[u] > cb[u] or bad(new, u) > bad(base, u) + 0.05)]
+        if a.below is None:
+            drop = [u for u in range(nu) if tuple(X[u]) != NONE and (cn[u] > cb[u] + (0.1 if ref else 0.0)
+                                                                      or bad(new, u) > bad(base, u) + 0.05)]
+        else:
+            drop = [u for u in range(nu) if bad(new, u) > bad(base, u) + a.tol]
         for u in range(nu):
             say('  unit %2d %5.0f m  cost %.3f -> %.3f  bad %.2f -> %.2f  %s%s' % (
                 u, U[u][1] % L, cb[u], cn[u], bad(base, u), bad(new, u), ' '.join('%+.3f' % x for x in X[u]),
                 '  -> weaker' if u in drop else ''))
         if not drop:
             break
-        for u in drop:              # first half way back, then none
-            X[u] = [0.5 * (x + y) for x, y in zip(X[u], NONE)] if it < 2 else list(NONE)
-    write(res, {'track': track, 'len': L, 'U': U, 'units': X, 'gen': a.gens, 'done': True, 'entry': entry(U, L, X)})
+        for u in drop if a.below is not None else ():
+            f, b, mi, ma, mo, x = X[u]
+            X[u] = [0.96 * f, 0.94 * b] + [min(m + 0.15, max(m, -0.6)) for m in (mi, ma, mo)] + [x]
+        for u in drop if a.below is None else ():      # first half way back, then none
+            back = x0[u] if ref and x0[u] else NONE
+            X[u] = [0.5 * (x + y) for x, y in zip(X[u], back)] if it < 2 else list(back)
+    write(res, {'track': track, 'len': L, 'U': U, 'units': X, 'gen': a.gens, 'done': True, 'opt': opt,
+                'entry': entry(U, L, X, opt)})
     shutil.rmtree(wd, ignore_errors=True)
 
 
@@ -464,8 +521,8 @@ def merge(a):
     for p in a.files:
         with open(p) as f:
             r = json.load(f)
-        if any(tuple(x) != NONE for x in r['units']):
-            T[r['track']] = entry(r['U'], r['len'], r['units'])
+        if any(tuple(full(x)) != NONE for x in r['units']):
+            T[r['track']] = entry(r['U'], r['len'], r['units'], r.get('opt'))
     with open(a.out, 'w', newline='\n') as f:
         f.write('{"format": 1,\n "_source": "tools/tune_tracks.py (spec 0049): corrections of the plan of spec 0048 per track; '
                 's = m from the start line, f = grip factor, b = braking factor, m = change of path_margin (m)",\n "tracks": {\n')
@@ -489,6 +546,17 @@ def main():
     p.add_argument('--check', type=int, default=6, help='races per condition in the acceptance')
     p.add_argument('--workers', type=int, default=80)
     p.add_argument('--seed', type=int, default=1)
+    p.add_argument('--ref', help='tune file to compare with in the acceptance [spec 0048 without corrections]')
+    p.add_argument('--below', type=float, help="field 'below' of the entry: the plan is obeyed down to this much below "
+                   'the reactive target (km/h) [map_below]')
+    p.add_argument('--exit', action='store_true', help='search the grip factor after the apex as well')
+    p.add_argument('--wide', type=float, default=1.1, help='most the line may go closer to the edge, m')
+    p.add_argument('--fmax', type=float, default=1.8, help='largest grip factor')
+    p.add_argument('--hyst', type=float, default=HYST, help='km/h, see HYST (smaller: more units)')
+    p.add_argument('--split', type=float, default=SPLIT, help='m, see SPLIT (smaller: more units)')
+    p.add_argument('--sigma0', type=float, help='first step size [0.5 with --start, else 1]')
+    p.add_argument('--conds', default=','.join(SEARCH), help='conditions of the search')
+    p.add_argument('--tol', type=float, default=0.1, help='s, damage / off track a unit may add in the acceptance (--below)')
     p = sp.add_parser('check')
     p.add_argument('--tracks', required=True)
     p.add_argument('--tune', default='none,' + os.path.join(CODE, 'maps', 'track_tune.json'))

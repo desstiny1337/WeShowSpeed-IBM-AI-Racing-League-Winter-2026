@@ -379,6 +379,10 @@ DEFAULT_PARAMS= {
     'map_db_grip': 0.8713217477253279,         # grip factor of plans from the database map (times the learned factor f):
                                 # the exact map has sharper short arcs than the own map the plan
                                 # parameters were tuned on, < 1 slows its corners down.
+    'own_grip': 1.0,            # spec 0052: grip factor of plans from the driver's own map (times the learned factor f),
+                                # as map_db_grip for the database map; 1 -> as before. The plan parameters are tuned
+                                # with the database plan (map_db_grip < 1): the own map alone asks ~7 % more speed.
+    'own_grip_n': 0,            # > 0 -> own_grip only for the first this many plans from the own map (0 = all).
     # -- Spec 0032 (neutral values: learn_plan_w 1, map_vert_a/crest/lead 0 = run18a). On since spec 0034. --
     # Learned caps (spec 0020) while following the planned line: v_target -=
     # learn_plan_w*(v_target - v_learn) if v_learn is lower (1 = full cap, as before; 0 = ignored).
@@ -392,13 +396,28 @@ DEFAULT_PARAMS= {
     'map_vert_crest': 27.364936153379688,      # m/s^2, highest downward acceleration allowed over a crest (0 = off).
     'map_vert_w': 2.0047524350217176,          # m, half width of the second difference of z (TORCS profile steps are 2-20 m).
     'map_vert_lead': 51.2941865979914,       # m, the cap speed is reached this far before the capped bin (braking done before it).
+    'map_vert_cr_k': 0.004,     # 1/m, spec 0052: a crest cap only if the track curvature somewhere within map_vert_cr_d m of
+    'map_vert_cr_d': 100.0,     # the crest reaches this (taking off over a straight crest is harmless). 0 -> every crest
+                                # (as before spec 0052).
+    'map_vert_cr_x': 0.0,       # > 0 -> a straight crest keeps a cap, with map_vert_crest times this (0 = no cap).
+    # -- Own vertical profile (spec 0052, without the database: map_db 0 or an unknown track). The slope of the road
+    #    is seen as speedZ / speedX; its change over +-own_vert_w m is the vertical curvature kv of the own map bins
+    #    (all laps so far). From lap 2 on, with a plan from the own map, sags / crests ahead are capped as with the
+    #    database profile: v^2*kv <= own_vert_a in a sag, v^2*|kv| <= own_vert_crest over a crest (map_vert_lead,
+    #    braking_speed()). own_vert <= 0.5 -> off (nothing runs). --
+    'own_vert': 0.0,            # > 0.5 -> on.
+    'own_vert_w': 5.0,          # m, half width of the slope difference (the estimate is a smoothed profile).
+    'own_vert_a': 25.0,         # m/s^2, highest v^2*kv allowed in a sag (0 = no sag caps).
+    'own_vert_crest': 0.0,      # m/s^2, highest v^2*|kv| over a crest (0 = no crest caps).
+    'own_vert_cr_k': 0.0,       # 1/m, > 0 -> crest caps only where the own map turns this much within map_vert_cr_d m.
     # -- Prepared corrections of known tracks (spec 0049, tune_bins()). maps/track_tune.json (built by
     #    tools/tune_tracks.py from many solo races) holds for a track of the database a few points along the lap
     #    with a grip factor (corner speed), a braking factor and a change of path_margin. They act only on plans
     #    from the database map (map_db 2) of a recognised track that has an entry; any other track is
     #    driven as before. map_tune 0 -> off (spec 0048 as is). --
     'map_tune': 1.0,            # 0..1, weight of the corrections (1 = as prepared, 0.5 = half way from spec 0048).
-    'map_tune_k': 0.97,         # safety: grip factor of corrected plans times this (0.97 = 3 % less grip asked).
+    'map_tune_k': 0.97,         # safety: grip factor of corrected plans times this (0.97 = 3 % less grip asked),
+                                # times 'k' of the track's entry if it has one (spec 0050).
     'map_tune_up': 0.0,         # map_learn_up times this on a corrected track (it is at the limit already: the
                                 # learning may only lower the grip after errors and take that back).
     'map_tune_q': 1.0,          # > 0.5 -> while the line is shifted for another car (rival_observe()) the speeds of a
@@ -2663,6 +2682,11 @@ def map_observe(st, P, S, reversing):
         M['ratio']= {}
         src= mapdb_source(st, P, M) if db_on else M   # spec 0030: own map or the database map
         M['job_db']= src is not M
+        if src is M and P['own_grip'] != 1.0 and (P['own_grip_n'] <= 0 or M.get('own_n', 0) < P['own_grip_n']):
+            M['own_n']= M.get('own_n', 0) + 1
+            src= own_map(M, P)          # spec 0052
+        if P['own_vert'] > 0.5:
+            M['vert']= own_vert_caps(M, P)      # spec 0052
         if P['path_on'] > 0.5:
             # Spec 0027: the new plan (with the line) is computed a piece per step
             # (map_plan_job()); the old plan stays in use until it is ready.
@@ -2730,6 +2754,11 @@ def map_observe(st, P, S, reversing):
                 st.get('track_width', TRACK_WIDTH_DEFAULT), live if live is not None else samples)
         if live is not None:
             samples= live
+        if P['own_vert'] > 0.5:
+            # Spec 0052: road slope seen by the car (own vertical profile).
+            x= M.setdefault('vz', {}).setdefault(int(dfs // max(1.0, P['map_bin'])), [0, 0.0])
+            x[0]+= 1
+            x[1]+= S.get('speedZ', 0.0) / speed
     if db_on:
         mapdb_observe(st, P, M, S, samples, lap_len)
 
@@ -2895,7 +2924,11 @@ def map_vert_speed(st, P, dfs):
     D= st.get('mapdb')
     if D is None or D['state'] != 'on' or not D.get('vert'):
         return None
-    vs, vc, binw, L= D['vert']
+    return vert_cap_speed(D['vert'], P, dfs)
+
+def vert_cap_speed(vert, P, dfs):
+    '''Spec 0032 / 0052: the speed of map_vert_speed() for caps vert = (bin starts, caps km/h, bin m, lap m).'''
+    vs, vc, binw, L= vert
     s= dfs % L
     n= len(vs)
     i= bisect.bisect_right(vs, s) - 1
@@ -2969,7 +3002,11 @@ def mapdb_plan_job(D, t, P, M):
                     v= math.sqrt(lim / abs(kv))*3.6
                     if v < P['v_max']:
                         vs.append(a)
-                        vc.append(v)
+                        vc.append(v if kv > 0 else -v)
+    if vs and P['map_vert_cr_k'] > 0:
+        vs, vc= vert_crest_near(vs, vc, [abs(acc[b][1]) if b in acc else 0.0 for b in range(N)], binw,
+                                P['map_vert_cr_k'], P['map_vert_cr_d'], P['map_vert_cr_x'])
+    vc= [abs(c) for c in vc]
     D['M']= {'acc': acc, 'track_len': L, 'n': N}
     D['vert']= (vs, vc, binw, L) if vs else None
     if P['map_tune'] > 0 and D['track'] in MAPTUNE:     # no entry -> not one step different from spec 0048
@@ -2999,10 +3036,69 @@ def mapdb_map(D, P, M):
         f= {b: g*f.get(b, 1.0) for b in range(D['M']['n'])}
     return {'acc': D['M']['acc'], 'track_len': D['M']['track_len'], 'f': f}
 
+def own_map(M, P):
+    '''Spec 0052: the own map M in the form map_plan() takes, its grip factors times own_grip (M['f'] stays as
+    learned).'''
+    g= P['own_grip']
+    n= int(math.ceil(M['track_len'] / max(1.0, P['map_bin']))) if M['track_len'] > 0 else 0
+    f= M['f']
+    return {'acc': M['acc'], 'track_len': M['track_len'], 'f': {b: g*f.get(b, 1.0) for b in range(n)}}
+
+def vert_crest_near(vs, vc, kb, binw, cr_k, cr_d, cr_x):
+    '''Spec 0052: vertical caps vs / vc (vc < 0 = crest) with a crest cap kept only where the track turns
+    (|curvature| kb of a bin >= cr_k) within cr_d m of it; elsewhere the crest cap is dropped (cr_x <= 0)
+    or allows cr_x times the vertical acceleration (the car may take off over a crest of a straight,
+    it must not while it turns).'''
+    N= len(kb)
+    h= int(math.ceil(max(0.0, cr_d) / binw))
+    keep= [c > 0 or max(kb[(int(a // binw) + j) % N] for j in range(-h, h + 1)) >= cr_k for a, c in zip(vs, vc)]
+    x= math.sqrt(max(0.0, cr_x))
+    return ([a for a, k in zip(vs, keep) if k or x > 0],
+            [c if k else c*x for c, k in zip(vc, keep) if k or x > 0])
+
+def own_vert_caps(M, P):
+    '''Spec 0052: vertical speed caps (as D['vert'] of map_vert_speed()) from the road slopes of the own map
+    (M['vz']: bin -> [samples, sum of speedZ / speedX]); None without a lap length or caps.'''
+    L= M['track_len']
+    binw= max(1.0, P['map_bin'])
+    if L <= 0 or not M.get('vz'):
+        return None
+    N= int(math.ceil(L / binw))
+    acc= [[0, 0.0] for _ in range(N)]
+    for key, (n, s) in M['vz'].items():
+        b= min(N - 1, int((((key + 0.5)*binw) % L) // binw))
+        acc[b][0]+= n
+        acc[b][1]+= s
+    sl= [s / n if n > 0 else None for n, s in acc]
+    h= max(1, int(round(P['own_vert_w'] / binw)))
+    vs, vc= [], []
+    for b in range(N):
+        a, c= sl[(b - h) % N], sl[(b + h) % N]
+        if a is None or c is None:
+            continue
+        kv= (c - a) / (2*h*binw)
+        lim= P['own_vert_a'] if kv > 0 else P['own_vert_crest']
+        if lim > 0 and abs(kv) >= MAP_VERT_KMIN:
+            v= math.sqrt(lim / abs(kv))*3.6
+            if v < P['v_max']:
+                vs.append(b*binw)
+                vc.append(v if kv > 0 else -v)
+    if vs and P['own_vert_cr_k'] > 0:
+        sw, swk= [0.0]*N, [0.0]*N
+        for key, (w, wk) in M['acc'].items():
+            b= min(N - 1, int((((key + 0.5)*binw) % L) // binw))
+            sw[b]+= w
+            swk[b]+= wk
+        vs, vc= vert_crest_near(vs, vc, [abs(k / w) if w > 0 else 0.0 for w, k in zip(sw, swk)], binw,
+                                P['own_vert_cr_k'], P['map_vert_cr_d'], 0.0)
+    vc= [abs(c) for c in vc]
+    return (vs, vc, binw, L) if vs else None
+
 def maptune_load(path=None):
     '''Spec 0049: read the prepared track corrections (default MAPTUNE_FILE) into the module global MAPTUNE:
     {name: {'len': lap length (m), 's': points along the lap (m, rising), 'f': grip factor, 'b': braking factor,
-    'm': change of path_margin (m) at the points}}. Missing / unreadable file or a bad entry -> without it.'''
+    'm': change of path_margin (m) at the points}}. Spec 0050, optional: 'k' = factor of map_tune_k for this track,
+    'below' = map_below for this track. Missing / unreadable file or a bad entry -> without it.'''
     global MAPTUNE
     T= {}
     try:
@@ -3011,10 +3107,13 @@ def maptune_load(path=None):
         for name, t in data.items():
             e= {k: [float(x) for x in t[k]] for k in ('s', 'f', 'b', 'm')}
             e['len']= float(t['len'])
+            e['k']= float(t.get('k', 1.0))
+            e['below']= float(t['below']) if 'below' in t else None
             n= len(e['s'])
             if (n > 0 and all(len(e[k]) == n for k in ('f', 'b', 'm')) and 0.0 <= e['s'][0] and e['s'][-1] < e['len']
                     and all(a < b for a, b in zip(e['s'], e['s'][1:])) and min(e['f'] + e['b']) > 0
-                    and all(math.isfinite(x) for k in ('f', 'b', 'm') for x in e[k])):
+                    and all(math.isfinite(x) for k in ('f', 'b', 'm') for x in e[k])
+                    and math.isfinite(e['k']) and e['k'] > 0 and (e['below'] is None or e['below'] >= 0)):
                 T[name]= e
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         T= {}
@@ -3039,7 +3138,8 @@ def tune_bins(name, N, binw, L, P):
         t= ((x - s[i]) % L) / span
         for o, k, one in zip(out, 'fbm', (1.0, 1.0, 0.0)):
             o.append(one + w*(e[k][i] + t*(e[k][j] - e[k][i]) - one))
-    out[0]= [x*P['map_tune_k'] for x in out[0]]
+    k= P['map_tune_k']*e['k']
+    out[0]= [x*k for x in out[0]]
     return out
 
 def tune_on(st, P):
@@ -4271,7 +4371,14 @@ def drive_example(c, params=None):
             # Spec 0029: also the plan v*path_brake_t ahead (brake earlier, not accelerate earlier).
             v_plan= min(v_plan, map_interp(plan, plan['v'], S.get('distFromStart', 0.0) + P['map_lead']
                                            + max(0.0, speed) / 3.6*P['path_brake_t']))
-        v_target= clip(v_plan, v_target - P['map_below'], v_target + P['map_margin'])
+        below= P['map_below']
+        if plan.get('alt') is not None and tune_on(st, P):
+            # Spec 0050: a corrected plan may also be much slower than the reactive target ('below' of the entry);
+            # plan['alt'] is missing in the speeds for a shifted line (above): there as in spec 0048.
+            e= MAPTUNE[st['mapdb']['track']]
+            if e['below'] is not None:
+                below= max(below, e['below'])
+        v_target= clip(v_plan, v_target - below, v_target + P['map_margin'])
         # A corner seen now that is tighter than the map says: brake for it.
         v_live= map_live_speed(st, P, plan, S.get('distFromStart', 0.0))
         if v_live is not None:
@@ -4294,6 +4401,11 @@ def drive_example(c, params=None):
     if plan is not None and (P['map_vert_a'] > 0 or P['map_vert_crest'] > 0):
         # Spec 0032: sags / crests of the recognised track ahead.
         v_vert= map_vert_speed(st, P, S.get('distFromStart', 0.0))
+        if v_vert is not None:
+            v_target= min(v_target, v_vert)
+    if plan is not None and P['own_vert'] > 0.5 and not plan.get('db') and st['map'].get('vert'):
+        # Spec 0052: sags / crests of the own vertical profile (plan from the own map).
+        v_vert= vert_cap_speed(st['map']['vert'], P, S.get('distFromStart', 0.0))
         if v_vert is not None:
             v_target= min(v_target, v_vert)
     v_target= clip(v_target, P['v_min'], P['v_max'])
@@ -4632,6 +4744,25 @@ def server_waiting(C):
     except (OSError, ValueError):
         return False
 
+def early_params():
+    '''Spec 0052: the driver params of the command line (-P / --params) before the Client exists, to know which
+    data files to read; DEFAULT_PARAMS if none or unreadable (the Client reports the error).'''
+    path= None
+    argv= sys.argv[1:]
+    for i, a in enumerate(argv):
+        if a in ('-P', '--params') and i + 1 < len(argv):
+            path= argv[i + 1]
+        elif a.startswith('--params='):
+            path= a[len('--params='):]
+        elif a.startswith('-P') and len(a) > 2:
+            path= a[2:]
+    if path is None:
+        return dict(DEFAULT_PARAMS)
+    try:
+        return load_params(path)
+    except ValueError:
+        return dict(DEFAULT_PARAMS)
+
 def perturb_from_env():
     '''Spec 0038: Perturb from PERTURB_ENV, or None (not set / empty).'''
     text= os.environ.get(PERTURB_ENV, '').strip()
@@ -4648,8 +4779,12 @@ def main():
     """Run the team driver. Also called by torcs_jm_par.py (official entry point)."""
     # Spec 0030: read the track map database before connecting (not during the race:
     # a slow step makes the server time out). Missing file -> {} (driver as before).
-    mapdb_load()
-    maptune_load()              # spec 0049
+    # Spec 0052: only if the params use them (map_db 0: no file under maps/ is opened).
+    P0= early_params()
+    if P0['map_on'] > 0.5 and P0['map_db'] > 0.5:
+        mapdb_load()
+        if P0['map_tune'] > 0:
+            maptune_load()      # spec 0049
     C= Client() # Port from -p/--port (default 3001); Client(p=3001) overrode -p.
     params_src= C.paramsFile if C.paramsFile else 'defaults'
     print('params (%s): %s' % (params_src, json.dumps(C.params, sort_keys=True)))
