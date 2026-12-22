@@ -114,15 +114,17 @@ DEFAULT_PARAMS= {
     'abs_slip': 0.072762380563125,           # ABS: wheel slip (v_car - v_wheel)/v_car above which brake is reduced.
     'abs_gain': 4.278160793422327,          # ABS: brake *= 1 - abs_gain*(slip - abs_slip), clipped to 0..1.
     'abs_min_speed': 10.0,      # km/h, ABS is off below this speed.
-    'tcs_slip': 0.06622376987066825,           # TCS: rear slip (v_wheel - v_car)/v_car above which throttle is reduced.
+    'tcs_slip': 0.18,           # TCS (spec 0053, was 0.0662): rear slip (v_wheel - v_car)/v_car above which throttle is reduced.
     'tcs_gain': 6.072051532427891,          # TCS: accel *= 1 - tcs_gain*(slip - tcs_slip), clipped to 0..1.
     'tcs_min_speed': 10.0,      # km/h, TCS is off below this speed (lets the car launch).
+    'tcs_lat': 2.0,             # spec 0053: > 0 -> the slip allowed is sqrt(tcs_slip^2 - (tcs_lat*rear side slip)^2),
+    'tcs_lat_min': 0.066,       # at least this (total slip of the tyre; the grip peaks near 0.2). 0 -> tcs_slip always.
     # -- Steering (steer > 0 = left) --
     'steer_angle_gain': 1.5969074150131277,  # steer per rad of 'angle' (old value 15/PI).
     'steer_pos_gain': 0.15992568152446754,     # steer per unit of trackPos (pulls to the centre).
     'steer_ray_gain': 2.9998763135355535,    # steer per rad toward the longest range finder (0 = off).
     # -- Gears (by rpm; car1-ow1 rev limiter 18700) --
-    'gear_up_rpm': 18594.21735673578,     # shift up above this rpm.
+    'gear_up_rpm': 18700.0,     # shift up above this rpm (the limiter is at 18700; spec 0053, was 18594).
     'gear_down_rpm': 10942.09844436409, # shift down below this rpm.
     'gear_max': 6,              # int, highest gear used (1..6).
     # -- Off-track recovery (|trackPos| > 1) --
@@ -135,6 +137,13 @@ DEFAULT_PARAMS= {
     'reverse_steps': 100,       # int, steps to drive in reverse gear.
     'reverse_accel': 0.5,       # throttle while reversing.
     'reverse_steer_gain': 1.0,  # steer = -gain*angle while reversing (inverted).
+    # Turned round with another car at the nose (spec 0053, jam_step()): back off instead of pushing it.
+    'jam_steps': 15,            # int, > 0: steps slow + turned with a car in front before backing off. 0 = off.
+    'jam_wait': 50,             # int, the same not turned (behind a standing car); also the wait with cars on both sides.
+    'jam_dist': 6.5,            # m, centre distance of the car in front (+-40 deg) / behind that counts as touching.
+    'jam_speed': 20.0,          # km/h, |speedX| below this counts as slow here (half of it if not turned).
+    'jam_rev': 75,              # int, backing off at most this many steps,
+    'jam_clear': 14.0,          # m, or until the car in front is this far away.
     'spin_vmax': 20.0,          # km/h, > 0: turned round by more than spin_angle -> target speed at most this (spec 0048:
     'spin_angle': 1.0,          # rad, after a spin the car drove across the track at full throttle into the wall, again
                                 # and again; slowly it turns on a tighter circle). spin_vmax 0 = off (spec 0047).
@@ -294,7 +303,7 @@ DEFAULT_PARAMS= {
                                 # search 0.5-12).
     'path_blend': 46.38973472296083,         # m, distance over which an offset to the line fades (e^-1): joining
                                 # the line on lap 2, after a slide, when a new plan replaces the old one.
-    'path_exit': 0.07802165775358025,           # throttle *= 1 - path_exit*(1 - sqrt(1 - r^2)) on the line, r = lateral
+    'path_exit': 0.0,           # (spec 0053, was 0.078) throttle *= 1 - path_exit*(1 - sqrt(1 - r^2)) on the line, r = lateral
                                 # grip used on the planned curve (friction ellipse; 0 = off: in TORCS it
                                 # left the car coasting through long corners).
     # -- Path tracking v2 (spec 0029, only while following the planned line). The
@@ -555,8 +564,10 @@ DEFAULT_PARAMS= {
     'opp_nm_cl': 0.0,           # m/s, > 0: before the track is known (no plan) an overtake starts only on a car we close
                                 # in on at least this fast (being held up behind it is no reason)
     'opp_nm_d': 0.0,            # m, > 0: opp_nm_cl only within this distRaced from the start (0 = until the plan).
-    'opp_in_w': 0.0,            # m, > 0: a car less than opp_len ahead whose centre is less than this beside ours limits
-                                # the speed (instead of OPP_FR_N_IN), also before the track is known.
+    'opp_nm_fr': 30.0,          # km/h, > 0: before the track is known, with our own target more than this above our speed,
+                                # the following limit takes the car ahead as keeping its speed (spec 0053). 0 = off.
+    'opp_in_w': 2.4,            # m, > 0: a car less than opp_len ahead whose centre is less than this beside ours limits
+                                # the speed (instead of OPP_FR_N_IN), also before the track is known (spec 0053, was 0).
     'opp_in_l1': 0.0,           # > 0.5 -> opp_in_w only on the first lap (lastLapTime still 0).
     'opp_lap_pace': 0.0,        # > 0: a car whose mean speed is below this fraction of our planned speed (OPP_LAP_*)
                                 # is driven around like a standing one (rule of spec 0046), not simulated.
@@ -729,6 +740,8 @@ OPP_FR_DS_IN= 3.0          # m, a car less than opp_len but more than this ahead
 OPP_FR_N_IN= 1.8           # m, less than this beside us (centres) is touched by our nose: go
 OPP_FR_V_IN= 3.0           # m/s, this much slower than it.
 OPP_FR_LD= 30.0            # m, a new bound from a car alongside starts outside the line up to this far ahead.
+
+OPP_NM_PROF= {'c': [OPP_INF]*OPP_FR_N}   # spec 0053: no expected braking of the car ahead (opp_nm_fr).
 
 # Late offset (spec 0046, used only when opp_free and opp_sh > 0.5 and a planned line exists)
 OPP_SH_BACK= 40.0          # m, the offset profile also covers this far behind the car (chords, slopes).
@@ -1089,7 +1102,12 @@ class ServerState():
         sslisted= self.servstr.strip().lstrip('(').rstrip(')').split(')(')
         for i in sslisted:
             w= i.split(' ')
-            self.d[w[0]]= destringify(w[1:])
+            v= destringify(w[1:])
+            if v != v or type(v) is list and any(x != x for x in v):
+                # Spec 0053: the simulator can send NaN (seen in races); keep the last good value.
+                old= self.d.get(w[0], 0.0 if type(v) is not list else [0.0]*len(v))
+                v= [y if x != x else x for x, y in zip(v, old)] if type(v) is list and type(old) is list else old
+            self.d[w[0]]= v
 
     def __repr__(self):
         # Comment the next line for raw output:
@@ -3885,6 +3903,9 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
         else:
             acc_side= {1: at_acc, -1: at_acc}
     # 2. Following limit.
+    # Spec 0053: before the track is known, with a free road ahead (nothing to brake for in view), the car ahead is
+    # expected to keep its speed (spec 0045 B without the profile) instead of braking at opp_decel now (spec 0041).
+    nm_fr= P['opp_nm_fr'] > 0 and not fr_lim and v_react > speed + P['opp_nm_fr']
     nq0= n_q(0.0)
     vlim, lead_f= None, None
     for c in cars:
@@ -3916,6 +3937,8 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
         g= c['ds'] - P['opp_len'] - P['opp_gap']
         if fr_lim:
             vs= opp_fr_limit(P, prof, c['ds'] - (ex*c['vo'] if t > 0 else 0.0), c['vo'], t)
+        elif nm_fr:
+            vs= opp_fr_limit(P, OPP_NM_PROF, c['ds'], c['vo'], t)     # spec 0053
         else:
             vs= max(0.0, -b*t + math.sqrt(max(0.0, (b*t)**2 + 2.0*b*g + c['vo']**2)))
         if vlim is None or vs < vlim:
@@ -4271,6 +4294,50 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
         st['opp_diag']+= (min(lead_d['tc'], 999.0), lead_d['rho'])     # spec 0045
     return adj, vl
 
+def jam_step(st, P, S):
+    '''Spec 0053: a slow car with another one right at its nose must not push it. Turned round (|angle| >
+    stuck_angle) both cars push, the speed keeps crossing stuck_speed, the stuck counter starts again and again and
+    the damage grows to retirement; pointing along the track the car can stay behind a standing one for good. Counts
+    such steps (one back per step without); after jam_steps (turned) / jam_wait (not turned) of them backs off
+    (st['reverse']) until the car is jam_clear away, at most jam_rev steps. No backing into a car right behind: with
+    cars on both sides wait jam_wait steps without pushing, then back off all the same. Returns True to wait.'''
+    o= S.get('opponents')
+    if type(o) is not list or len(o) != OPP_SECTORS:
+        return False
+    front, rear= min(o[14:22]), min(o[0:4] + o[32:36])      # +-40 deg ahead / behind
+    J= st.setdefault('jam', {'n': 0, 'box': 0, 'rev': 0, 'still': 0, 'd0': 0.0})     # steps counted / waited,
+                                        # backing off (1, 2 = whatever is behind), steps without progress from d0
+    if st['reverse'] > 0:
+        if rear < P['jam_dist'] and J['rev'] < 2:
+            st['reverse'], J['rev']= 0, 0       # a car right behind: stop backing
+        elif J['rev'] and front > P['jam_clear']:
+            st['reverse'], J['rev']= 0, 0
+        return False
+    J['rev']= 0
+    dr= S.get('distRaced', 0.0)
+    if abs(dr - J['d0']) < 3.0 and dr > 5.0:
+        # No progress, turned or not (nose at a wall): the stuck rule needs a turned car standing without a break.
+        J['still']+= 1
+        if J['still'] > 2*int(P['stuck_steps']):
+            J['still']= J['n']= J['box']= st['stuck']= 0
+            st['reverse']= int(P['reverse_steps'])
+            return False
+    else:
+        J['still'], J['d0']= 0, dr
+    turned= abs(S['angle']) > P['stuck_angle']
+    if front >= P['jam_dist'] or abs(S['speedX']) >= P['jam_speed']*(1.0 if turned else 0.5):
+        J['n'], J['box']= max(0, J['n'] - 1), 0
+        return False
+    J['n']+= 1
+    if J['n'] <= int(P['jam_steps'] if turned else P['jam_wait']):
+        return False
+    if rear < P['jam_dist'] and J['box'] < int(P['jam_wait']):
+        J['box']+= 1
+        return True
+    st['reverse'], J['rev']= int(P['jam_rev']), 1 if rear >= P['jam_dist'] else 2
+    J['n']= J['box']= st['stuck']= 0
+    return False
+
 def drive_example(c, params=None):
     '''Rule-based driver (spec 0008): target speed from the range finders
     (braking-distance physics), proportional throttle/brake with ABS and
@@ -4311,6 +4378,12 @@ def drive_example(c, params=None):
         if st['stuck'] > int(P['stuck_steps']):
             st['stuck']= 0
             st['reverse']= int(P['reverse_steps'])
+    if P['jam_steps'] > 0:      # spec 0053
+        hold= jam_step(st, P, S)
+        if hold:                # blocked in front and behind: wait without pushing
+            R['gear'], R['steer'], R['accel'], R['brake']= 1, 0, 0, 0.3
+            st['brake_prev'], st['tcs_a']= 0.0, None
+            return
     if st['reverse'] > 0:
         st['reverse']-= 1
         R['gear']= -1
@@ -4509,8 +4582,14 @@ def drive_example(c, params=None):
     tcs_cut= False
     if accel > 0 and speed > max(P['tcs_min_speed'], 1.0):
         slip= ((wsv[2] + wsv[3]) / 2 * rr - v_ms) / v_ms
-        if slip > P['tcs_slip']:
-            accel*= clip(1 - P['tcs_gain']*(slip - P['tcs_slip']), 0, 1)
+        tcs_lim= P['tcs_slip']
+        if P['tcs_lat'] > 0:
+            # Spec 0053: the tyre force depends on the total slip sqrt(sx^2 + sy^2): sideways slip of the rear
+            # axle (yaw rate of the planned curve) leaves less for the drive.
+            sy= P['tcs_lat']*(S.get('speedY', 0.0) / 3.6 / v_ms - (PATH_REAR*on_path[1] if on_path is not None else 0.0))
+            tcs_lim= max(min(P['tcs_lat_min'], tcs_lim), math.sqrt(max(0.0, tcs_lim*tcs_lim - sy*sy)))
+        if slip > tcs_lim:
+            accel*= clip(1 - P['tcs_gain']*(slip - tcs_lim), 0, 1)
             tcs_cut= True
     if P['tcs_rate'] < 1.0:
         # Spec 0036: after a TCS cut the throttle comes back by at most tcs_rate per step
