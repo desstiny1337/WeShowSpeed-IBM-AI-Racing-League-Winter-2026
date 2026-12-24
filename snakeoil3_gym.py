@@ -479,7 +479,7 @@ DEFAULT_PARAMS= {
     #    the way back to the racing line at speed. Without a car and with q = 0 nothing runs (solo unchanged). --
     'opp_ql': 1.0,              # > 0.5 -> (Q) on (needs the planned line, spec 0027).
     'opp_ql_pass': 0.0,         # > 0.5 -> (P) on (needs the planned line). Off: no clear gain in races (spec 0043).
-    'opp_ql_grip': 1.25,        # factor on the grip factor f in the corner speed of the shifted line (spec 0054, was 1.15).
+    'opp_ql_grip': 1.2,         # factor on the grip factor f in the corner speed of the shifted line (spec 0054, was 1.15).
     'opp_ql_t': 0.1,            # s, reaction time before braking for the shifted line (distance v*this).
     'opp_ql_look': 200.0,       # m, window of the overtake estimate (P).
     'opp_ql_need': 15.0,        # m, extra gain over the overtaken car's distance + opp_len + opp_gap required in (P).
@@ -574,7 +574,7 @@ DEFAULT_PARAMS= {
     # -- Fewer contacts (spec 0054, opp_step()). opp_side_vt, opp_hit_t, opp_near_d, opp_slow_v, off_back 0 = spec 0053 as is. --
     'opp_side_vt': 0.55,        # s, moving toward a car alongside the line stops this * our lateral speed before the bound of
                                 # opp_side_w (the car needs this time to stop its sideways move).
-    'opp_hit_t': 0.6,           # s, > 0: a car ahead whose tail we reach within this counts as in our lane if we are then
+    'opp_hit_t': 0.4,           # s, > 0: a car ahead whose tail we reach within this counts as in our lane if we are then
     'opp_hit_w': 2.2,           # m, closer than this beside it (centres) going on with our lateral speed now,
                                 # wherever the planned line goes.
     'opp_near_d': 10.0,         # m, > 0: a car ahead nearer than this counts as in our lane while it is less than opp_hit_w
@@ -585,6 +585,28 @@ DEFAULT_PARAMS= {
     'off_back': 2.5,            # > 0: in a race, after a spin and farther than OFF_BACK_D0 m beyond the edge the car heads
                                 # back this many times steeper (offtrack_pos_gain; full from OFF_BACK_D1 m) and without
                                 # off_soft (planned speed beside the track): the ends of walls stand there.
+    # -- Attack plan (spec 0055, opp_plan(), needs opp_at and the planned line). One decision before the corner instead of
+    #    one per step: follow -> attack (one side, kept) -> beside -> past it, or back behind it until the corner is over.
+    #    A simulation of both cars with their sideways positions decides. opp_plan 0 = spec 0054 as is. --
+    'opp_plan': 0.0,            # > 0.5 -> on.
+    'opp_pl_w': 3.0,            # m, lateral centre distance to the car we attack,
+    'opp_pl_clear': 2.3,        # m, from this lateral distance on we may drive up beside it.
+    'opp_pl_in': 1.4,           # attack on the inside of a corner: at the turn-in our nose must be at least this many car
+                                # lengths past its tail (1 = level),
+    'opp_pl_out': 1.6,          # on the outside our centre at least this many car lengths past its centre.
+    'opp_pl_t': 0.6,            # s, the move starts when we reach the car within the time of the move + this.
+    'opp_pl_ds': 60.0,          # m, cars farther ahead are not attacked.
+    'opp_pl_ok': 3,             # int, simulations in a row that must see the pass before the attack starts,
+    'opp_pl_no': 5,             # int, and in a row without it before it is given up (never beside the car).
+    'opp_pl_side_t': 0.6,       # s, a car ahead counts as alongside (line kept away from it) only if we are beside it within
+                                # this time (spec 0045: every car up to OPP_SIDE_T * speed ahead).
+    'opp_pl_gap': 2.0,          # m, more room to the car we follow (while not attacking it) in and before corners.
+    'opp_pl_pace': 0.80,        # > 0: the plan only when the nearest car ahead drives at least this fraction of our planned
+                                # speed (measured, mean); a slower one is overtaken by the rule of spec 0054.
+    'opp_pl_gate_t': 1.0,       # s, > 0: this long before the braking point an attack is checked: on the inside of the corner the
+    'opp_pl_gate_in': -2.0,     # m, centre of the car may be at most this far ahead of ours (< 0: this far behind ours),
+    'opp_pl_gate_out': -3.0,    # m, on the outside at most this; else we drop back behind it,
+    'opp_pl_vback': 6.0,        # m/s, this much slower than it. opp_pl_gate_t <= 0 -> no check.
     # -- Off track after an overtake (spec 0047). Beside the edge, nearly parallel to the track and not sliding the
     #    car keeps following the planned line at off_k of its speed instead of braking to offtrack_speed. --
     'off_soft': 1.0,            # 1 = only with a shifted line / a rival near (window rival_hold), 2 = always (changes
@@ -781,9 +803,25 @@ OPP_AT_LOST= 15            # int, steps without a chance before an overtake in p
 OPP_AT_XP_MIN= 100         # int, steps an exploration attack is kept at least.
 OPP_AT_XP_DS= 40.0         # m, exploration attacks start on a car nearer than this.
 OPP_AT_ACC_MIN= 1.0        # m/s^2, the offset can always move with this lateral acceleration.
+OPP_PL_KA0= 0.8            # spec 0055 (opp_pl_model()): acceleration of a car ahead / ours before anything was seen,
+OPP_PL_LEARN= 0.02         # weight of a new sample (per step),
+OPP_PL_AGE= 25             # int, steps a car must have been tracked for a sample,
+OPP_PL_REC_D= 50.0         # m, and at most this far ahead,
+OPP_PL_VMIN= 15.0          # m/s, and at least this fast.
+OPP_PL_ACC= 2.0            # m/s^2, speeding up = more than this.
+OPP_PL_KMIN= 1 / 250.0     # 1/m, planned curvature of a corner (opp_pl_turn()).
+OPP_PL_FADE= 60.0          # m, a car ahead comes to the planned line over this distance (e^-1).
+OPP_PL_LAG= 0.3            # s, before our sideways move shows.
+OPP_PL_BACK_T= 2.5         # s, dropping back behind a car takes at most this long.
+OPP_PL_NOSE= 0.5           # m, bumper gap kept behind it in the simulation.
+OPP_PL_QHYS= 0.6           # m, the target of an attack follows the car only in steps larger than this.
+OPP_PL_COOL= 1.5           # s, no new attack for at least this long after giving up,
+OPP_PL_CORNER= 150.0       # m, or until the apex if it is nearer than this.
 OPP_AT_SLOW_A= 2.0         # m/s^2, a slow car speeding up by more than this is no standing obstacle.
 
 # First lap in a crowd (spec 0048)
+PL0= {'s': 0, 'sd': 0, 'n': 0, 'cool': 0.0, 'k': 0, 'qt': 0.0, 'why': None, 'old': False, 'gate': False}  # spec 0055: first state of opp_plan().
+OPP_PL_PACE_W= 0.01        # weight of a new sample in the mean pace of a car (opp_pl_pace, per step).
 OPP_LAP_W= 0.02            # weight of a new sample in a car's mean pace (speed / our planned speed there; ~1 s),
 OPP_LAP_AGE= 50            # int, steps it must have been tracked before the mean counts (opp_lap_pace).
 
@@ -1391,7 +1429,8 @@ class TelemetryLogger():
     SYNC_COLUMNS= ['not_sent']
     columns= columns + SYNC_COLUMNS
     # Spec 0047: overtake decision of this step (empty without a car ahead on our line): state (-1 no side free /
-    # no room, 0 wait, 1 attack with a chance, 2 around a slow car, 3 exploration, 4 rule of spec 0046), result of the
+    # no room, 0 wait, 1 attack with a chance, 2 around a slow car, 3 exploration, 4 rule of spec 0046; opp_plan() of spec 0055: 0 follow,
+    # -1 no new attack yet, 1 attack, 5 beside the car, 6 dropping back), result of the
     # simulation (m past / short of a pass, time of the pass s, time until we reach the car s), distance to our
     # next braking point and to the slowest point of that corner (m), planned speed there (km/h), the car ahead:
     # lateral position (m, > 0 = left), room left / right of it (m to the edge limit), speed (km/h), its speed /
@@ -3589,9 +3628,9 @@ def opp_sh_room(P, prof, n_line, lim, sd, need, c):
             return True
         x0= min(x1, x0 + OPP_FR_STEP)
 
-def opp_at_lead_k(vp):
+def opp_at_lead_k(vp, K=None):
     '''Spec 0047: expected speed of a bot / our planned speed vp (m/s) in a corner (OPP_AT_K, linear).'''
-    K= OPP_AT_K
+    K= K or OPP_AT_K
     if vp <= K[0][0]:
         return K[0][1]
     for (v0, k0), (v1, k1) in zip(K, K[1:]):
@@ -3599,7 +3638,7 @@ def opp_at_lead_k(vp):
             return k0 + (k1 - k0)*(vp - v0) / (v1 - v0)
     return K[-1][1]
 
-def opp_at_profile(P, G, dfs, rec):
+def opp_at_profile(P, G, dfs, rec, K=None):
     '''Spec 0047: what both cars can do ahead of distFromStart dfs, one value per node of the planned line G from
     the one at / behind the car on: (d0, h, lane, kp, f, vp, c) = distance of the first node (m, <= 0), spacing, our
     planned line, its curvature, grip factor, planned speed (m/s), expected highest speed of the car ahead (m/s: the
@@ -3613,7 +3652,7 @@ def opp_at_profile(P, G, dfs, rec):
     c= []
     for j, v in zip(J, vp):
         r= rec.get(int(j*h // OPP_FR_STEP)) if rec else None
-        c.append(r if r is not None else opp_at_lead_k(v)*v)
+        c.append(r if r is not None else opp_at_lead_k(v, K)*v)
     bl= 2.0*OPP_AT_B*h
     for i in range(n - 2, -1, -1):
         c[i]= min(c[i], math.sqrt(c[i + 1]*c[i + 1] + bl))
@@ -3669,6 +3708,210 @@ def opp_at_sim(P, prof, v, ds, vo, q_t, lim, t_move, slow):
             if g >= 0.0:
                 tp= t
     return best, tp, tr, x0, x1
+
+def opp_pl_model(O, P, cars, vp_at):
+    '''Spec 0055: what the cars ahead can do, learned while following them (the table OPP_AT_K and opp_at_lead_a hold for
+    the slow cars of the built-in bots only): O['ka'] = their acceleration / ours at the same speed, O['K'] = their speed /
+    our planned speed there while they are not speeding up, by class of the planned speed (knots of OPP_AT_K).'''
+    if 'ka' not in O:
+        O['ka'], O['K']= OPP_PL_KA0, [k for _, k in OPP_AT_K]
+    for c in cars:
+        if c['age'] < OPP_PL_AGE or not P['opp_len'] < c['ds'] < OPP_PL_REC_D or c['vo'] < OPP_PL_VMIN:
+            continue
+        w= c['vo']
+        am= min(OPP_FR_AMAX, OPP_FR_POW / w) - OPP_FR_DRAG*w*w
+        if c['acc'] > OPP_PL_ACC and am > 2.0*OPP_PL_ACC:
+            O['ka']+= OPP_PL_LEARN*(clip(c['acc'] / am, 0.3, 1.2) - O['ka'])
+        elif c['acc'] < 0.5*OPP_PL_ACC:
+            x= vp_at(c['ds'])
+            i= min(range(len(OPP_AT_K)), key=lambda j: abs(OPP_AT_K[j][0] - x))
+            O['K'][i]+= OPP_PL_LEARN*(clip(w / x, 0.4, 1.1) - O['K'][i])
+
+def opp_pl_move(t, e, qv, rate, acc):
+    '''Spec 0055: way (m) of the car sideways in t s toward an offset e m (>= 0) away: OPP_PL_LAG behind the command, whose
+    speed grows from qv by acc up to rate.'''
+    t= max(0.0, t - OPP_PL_LAG)
+    qv= clip(qv, 0.0, rate)
+    t1= (rate - qv) / max(0.1, acc)
+    x= qv*t + 0.5*acc*t*t if t < t1 else qv*t1 + 0.5*acc*t1*t1 + rate*(t - t1)
+    return min(max(0.0, e), x)
+
+def opp_pl_turn(prof):
+    '''Spec 0055: the next corner of the profile of opp_at_profile(): (turn-in, apex (m ahead), side of the inside +-1) or
+    None. Turn-in 0 = in the corner now.'''
+    d0, h, _, kp, _, _, _= prof
+    n= len(kp)
+    i= 0
+    while i < n and abs(kp[i]) < OPP_PL_KMIN:
+        i+= 1
+    if i >= n:
+        return None
+    sd= 1 if kp[i] > 0 else -1
+    j= m= i
+    while j < n and kp[j]*sd >= OPP_PL_KMIN:
+        if kp[j]*sd > kp[m]*sd:
+            m= j
+        j+= 1
+    return max(0.0, d0 + i*h), max(0.0, d0 + m*h), sd
+
+def opp_pl_sim(P, prof, turn, v, e0, ds, vo, dn, sd, lim, ka, rate, acc, slow):
+    '''Spec 0055: both cars over the next opp_at_t s, along and across the track. We (speed v, offset e0 m from the planned
+    line) move at up to `rate` m/s (acc m/s^2) to opp_pl_w beside the car on side sd; closer than a car length only once opp_pl_clear beside
+    it. The car (ds m ahead, speed vo, dn m beside our planned line there) keeps to that line (dn fades over OPP_PL_FADE m)
+    at the speeds of the profile. Returns (ok, t_reach, t_move, end): ok = past it before the turn-in of the next corner, or at
+    the turn-in far enough beside it (opp_pl_in / opp_pl_out), or past it at the end; end = our lead at that moment (m).'''
+    d0, h, lane, kp, f, vp, c= prof
+    n= len(vp)
+    gr, ln, dt= P['opp_ql_grip'], P['opp_len'], OPP_AT_DT
+    cap= []
+    s0= sd*P['opp_pl_w']
+    for i in range(n):
+        x= vp[i]
+        if kp[i] != 0.0:
+            s= opp_shift(lane[i], s0, lim) - lane[i]
+            k= kp[i] / max(0.3, 1.0 - kp[i]*s)
+            if abs(k) > abs(kp[i])*(1.0 + OPP_QL_KREL):
+                x= min(x, path_vlim(P, k, f[i]*gr))
+        cap.append(x)
+    for i in range(n - 2, -1, -1):
+        if cap[i] > cap[i + 1]:
+            cap[i]= min(cap[i], math.sqrt(cap[i + 1]*cap[i + 1] + 2.0*opp_ql_brake(P, cap[i + 1])*h))
+    xu, xh, vu, vh, e, ev, t= 0.0, ds, max(1.0, v), max(0.0, vo), e0, 0.0, 0.0
+    tr= tm= None
+    ti= turn[0] if turn is not None else None
+    g= -ds
+    for _ in range(int(P['opp_at_t'] / dt)):
+        t+= dt
+        a= min(OPP_FR_AMAX, OPP_FR_POW / vu) - OPP_FR_DRAG*vu*vu
+        iu= min(n - 1, int((xu - d0) / h))
+        vu= max(1.0, min(vu + a*dt, max(cap[iu], vu - OPP_FR_LEAD_BMAX*dt)))
+        ih= min(n - 1, int((xh - d0) / h))
+        if not slow:
+            w= max(5.0, vh)
+            a= ka*(min(OPP_FR_AMAX, OPP_FR_POW / w) - OPP_FR_DRAG*w*w)
+            vh= max(0.0, min(vh + a*dt, max(c[ih], vh - OPP_FR_LEAD_BMAX*dt)))
+        xu+= vu*dt
+        xh+= vh*dt
+        nr= clip(lane[ih] + dn*math.exp(-max(0.0, xh - ds) / OPP_PL_FADE), -lim - 0.5, lim + 0.5)
+        want= clip(nr + s0, -lim, lim) - lane[iu]
+        if t > OPP_PL_LAG:
+            x= want - e
+            ev+= clip(clip(math.copysign(math.sqrt(2.0*acc*abs(x)), x), -rate, rate) - ev, -acc*dt, acc*dt)
+            e= want if ev*dt*x > x*x else e + ev*dt
+        clear= (lane[iu] + e - nr)*sd >= P['opp_pl_clear']
+        if clear and tm is None:
+            tm= t
+        g= xu - xh
+        if tr is None and g > -ln - P['opp_gap']:
+            tr= t
+        if not clear and g > -ln - OPP_PL_NOSE and g < 0.5*ln:
+            xu, vu= xh - ln - OPP_PL_NOSE, min(vu, max(1.0, vh))    # still behind it: held up
+            g= xu - xh
+        if g >= ln + P['opp_at_m']:
+            return True, tr, tm, g
+        if ti is not None and ti > 0.0 and xu >= ti:
+            need= (P['opp_pl_in'] - 1.0)*ln if sd == turn[2] else P['opp_pl_out']*ln
+            return clear and g >= need, tr, tm, g
+    return False, tr, tm, g
+
+def opp_plan(P, O, G, dfs, cars, rec, y, v, q, lim, n_line, rate, acc, vp_at, corner):
+    '''Spec 0055: the attack plan. State O['pl'] = {'s': 0 follow, 1 attack, 2 beside, 3 dropping back, 'sd': side, 'n':
+    simulations in a row for / against, 'cool': m until a new attack may start, 'qt': target offset, 'gate': checked before
+    this corner, 'old': the car ahead is slow, the rule of spec 0054 is used}. The car it is about carries c['tgt'].
+    Returns (state for --log: 0 follow, -1 follow and no new attack yet, 1 attack, 5 beside, 6 dropping back; side; target
+    offset q_t (m); car or None).'''
+    F= O.setdefault('pl', dict(PL0))
+    opp_pl_model(O, P, cars, vp_at)
+    L= G['len']
+    if F['cool'] > 0.0:
+        F['cool']-= v*OPP_DT
+    tg= None
+    if F['s'] in (1, 2, 3):
+        for c in cars:
+            if c.get('tgt'):
+                tg= c
+        if tg is None or tg['ds'] < -P['opp_len'] - P['opp_at_m'] or tg['ds'] > P['opp_pl_ds'] + 20.0:
+            F['s'], F['n'], F['qt']= 0, 0, 0.0      # past it (or lost from sight)
+    if F['s'] == 0:
+        tg= None
+        for c in cars:
+            if P['opp_len'] < c['ds'] <= P['opp_pl_ds'] and c['cl'] is not None and c['age'] >= OPP_AT_AGE and abs(c['n']) < lim + 1.5 and \
+                    (tg is None or c['ds'] < tg['ds']):
+                tg= c
+    for c in cars:
+        c['tgt']= c is tg
+    if tg is None:
+        return 0, 0, 0.0, None
+
+    def target(sd):
+        return clip(tg['n'] + sd*P['opp_pl_w'], -lim, lim) - n_line(tg['ds'])
+
+    if P['opp_pl_gate_t'] > 0 and F['s'] in (1, 2) and corner is not None:
+        # The last moment to get back behind it is the braking point: enough beside it there or not at all.
+        if corner[0] <= P['opp_pl_gate_t']*v and not F['gate']:
+            F['gate']= True
+            kg= G['kp'][int(((dfs + corner[1]) % L) // G['h']) % G['nn']]     # at its slowest point
+            need= P['opp_pl_gate_in'] if F['sd']*kg > 0.0 else P['opp_pl_gate_out']
+            if P['opp_len'] + 4.0 > tg['ds'] > need and tg['vo'] > P['opp_at_slow']*vp_at(tg['ds']):
+                F['s'], F['n']= 3, 0
+        elif corner[0] > 2.0*P['opp_pl_gate_t']*v:
+            F['gate']= False                # the next corner
+    if F['s'] == 3:
+        F['n']+= 1
+        if tg['ds'] > P['opp_len'] + 1.0 or F['n']*OPP_DT > OPP_PL_BACK_T:
+            F['s'], F['n'], F['qt']= 0, 0, 0.0
+            F['cool']= max(OPP_PL_COOL*v, 0.0 if corner is None else corner[1])
+        else:
+            return 6, F['sd'], F['qt'], tg
+
+    if F['s'] == 2 or F['s'] == 1 and tg['ds'] < P['opp_len']:
+        if tg['ds'] > P['opp_len'] + 1.5:
+            F['s'], F['n']= 1, 0            # it got away again: decide anew
+        else:
+            F['s']= 2
+            x= target(F['sd'])
+            if abs(x - F['qt']) > OPP_PL_QHYS:
+                F['qt']= x                  # beside it: our own lane, no small corrections
+            return 5, F['sd'], F['qt'], tg
+    F['k']-= 1
+    if F['k'] <= 0:
+        F['k']= OPP_AT_EVERY
+        save= [(a, b) for (a, _), b in zip(OPP_AT_K, O['K'])]
+        prof= opp_at_profile(P, G, dfs, rec, save)
+        turn= opp_pl_turn(prof)
+        slow= tg['vo'] < P['opp_at_slow']*prof[5][min(len(prof[5]) - 1, int((tg['ds'] - prof[0]) / prof[1]))] and tg['acc'] < OPP_AT_SLOW_A
+        best= None
+        for sd in ((F['sd'],) if F['s'] == 1 else (1, -1)):
+            nt= tg['n'] + sd*P['opp_pl_w']
+            if not slow and turn is not None and turn[0] <= 0.0 and F['s'] == 0:
+                break                       # in a corner: no new attack
+            if any(c is not tg and -P['opp_side_len'] < c['ds'] < tg['ds'] + OPP_PASS_AHEAD and
+                   abs(c['n'] - nt) < P['opp_side_w'] for c in cars):
+                continue                    # another car there
+            if sd*(nt - n_line(0.0)) > 0 and any(abs(c['ds']) < P['opp_side_len'] and (c['n'] - y)*sd > 0 for c in cars if c is not tg):
+                continue
+            r= opp_pl_sim(P, prof, turn, v, y - prof[2][0], tg['ds'], tg['vo'], tg['n'] - n_line(tg['ds']), sd, lim, O['ka'], rate,
+                          acc[sd], slow)
+            if r[0] and (best is None or r[3] > best[1][3]):
+                best= (sd, r)
+        F['why']= best
+        if F['s'] == 1:
+            F['n']= 0 if best is not None else F['n'] + 1
+            if F['n'] >= int(P['opp_pl_no']):
+                F['s'], F['n'], F['qt']= 0, 0, 0.0
+                # Not before the corner ahead is over (or for a while on a straight).
+                F['cool']= max(OPP_PL_COOL*v, 0.0 if turn is None or turn[1] > OPP_PL_CORNER else turn[1])
+        else:
+            due= best is not None and best[1][1] is not None and best[1][1] <= (best[1][2] or 0.0) + P['opp_pl_t']
+            F['n']= F['n'] + 1 if due and (F['cool'] <= 0.0 or slow) else 0
+            if F['n'] >= int(P['opp_pl_ok']):
+                F['s'], F['sd'], F['n'], F['gate']= 1, best[0], 0, False
+    if F['s'] == 1:
+        x= target(F['sd'])
+        if abs(x - F['qt']) > OPP_PL_QHYS or F['qt'] == 0.0:
+            F['qt']= x
+        return 1, F['sd'], F['qt'], tg
+    return (-1 if F['cool'] > 0.0 else 0), 0, 0.0, tg
 
 def opp_at_corner(prof):
     '''Spec 0047: (distance to our next braking point, distance to the slowest point of that corner (m), planned
@@ -3774,7 +4017,12 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
        car slower on average than this fraction of our plan is driven around by the rule of 9.
     12. Fewer contacts (spec 0054): 2 also takes a car close ahead of where we are now (opp_near_d) or are heading
        (opp_hit_t); 4 stops a move toward a car alongside earlier (opp_side_vt); a slow (spun) car gets more room
-       in 3 and 4 (opp_slow_v).'''
+       in 3 and 4 (opp_slow_v).
+    13. Attack plan (spec 0055, opp_plan > 0.5 with a planned line): opp_plan() replaces the choice of 3; 2 lets us drive
+       up beside the car we attack once our sideways distance is enough, lets us drop back when we are not clearly ahead
+       of it before the braking point (opp_pl_gate_*) and keeps opp_pl_gap more room behind a car in corners; 4 counts
+       a car ahead as alongside only shortly before we are beside it (opp_pl_side_t). Cars clearly slower than us
+       (opp_pl_pace) are left to the rule of 10.'''
     o= S.get('opponents')
     O= st.get('opp')
     rng= P['opp_range']
@@ -3869,7 +4117,9 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
                      'vop': None if m is None else m.get('vo'),                # its speed last step,
                      'acc': 0.0 if m is None else m['acc'],                    # acceleration (filtered),
                      'rel': 0 if m is None else m['rel'],                      # last clearly ahead 1 / behind -1
-                     'pm': None if m is None else m.get('pm')})                # spec 0048: mean pace
+                     'pm': None if m is None else m.get('pm'),                 # spec 0048: mean pace
+                     'tgt': m is not None and m.get('tgt', False),             # spec 0055: the car we attack,
+                     'pp': None if m is None else m.get('pp')})                # its mean pace
     O['cars']= cars
     start= S.get('distRaced', 0.0) < P['opp_start_dist']
     wl= P['opp_lane_w'] + (P['opp_start_w'] if start else 0.0)
@@ -3900,9 +4150,27 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     at= P['opp_at'] if sh else 0.0      # spec 0047
     corner= opp_at_corner(prof) if at > 0 and prof is not None else None
     ex= 0.0                         # spec 0047: extra time gap into a corner while waiting behind a car
+    pl= P['opp_plan'] > 0.5 and at > 0.5 and not offtrack      # spec 0055
+    if pl and P['opp_pl_pace'] > 0:
+        F= O.setdefault('pl', dict(PL0))
+        c1= None                    # nearest car ahead
+        for c in cars:
+            if c['vop'] is not None and c['ds'] > 0.0:
+                x= c['vop'] / max(OPP_QL_VMIN, map_interp(plan, plan['v'], dfs + c['ds']) / 3.6)
+                c['pp']= x if c['pp'] is None else c['pp'] + OPP_PL_PACE_W*(x - c['pp'])
+            if P['opp_len'] < c['ds'] <= P['opp_pl_ds'] and (c1 is None or c['ds'] < c1['ds']):
+                c1= c
+        if F['s'] == 0 and O['side'] == 0 and c1 is not None and c1['pp'] is not None:
+            F['old']= c1['pp'] < P['opp_pl_pace']       # never changed during an attack
+        pl= not F['old']
     vlat= (-S['speedX']*sa + S.get('speedY', 0.0)*ca) / 3.6     # spec 0054: our lateral speed (m/s, > 0 = to the left)
     if at > 0.5 and P['opp_ex_t'] > 0 and O['side'] == 0 and corner is not None and corner[0] <= 0.5*v:
         ex= P['opp_ex_t']
+    pl_gap= 0.0                     # spec 0055: more room behind a car in and before a corner
+    if pl and P['opp_pl_gap'] > 0 and O.get('pl', PL0)['s'] not in (1, 2) and prof is not None:
+        j= int((dfs % L) // G['h'])
+        if max(abs(G['kp'][(j + i) % G['nn']]) for i in range(int(1.2*v / G['h']) + 1)) > OPP_PL_KMIN:
+            pl_gap= P['opp_pl_gap']
     at_acc= max(0.1, P['opp_sh_acc'])
     at_dir= at > 0 and P['opp_at_dir'] > 0.5     # spec 0048
     acc_side= {1: at_acc, -1: at_acc}             # spec 0048: limit of a move toward the left / right
@@ -3930,6 +4198,11 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     vlim, lead_f= None, None
     for c in cars:
         c['vo']= v if c['cl'] is None else max(0.0, v - c['cl'] / c['cos'])
+        if pl and c.get('tgt') and O.get('pl', PL0)['s'] == 3 and c['ds'] > 0.0:
+            # Spec 0055: not enough beside it at the braking point: back behind it.
+            vs= max(0.0, c['vo'] - P['opp_pl_vback'])
+            if vlim is None or vs < vlim:
+                vlim, lead_f= vs, c
         if c['ds'] <= P['opp_len']:
             in_on= P['opp_in_w'] > 0 and (P['opp_in_l1'] <= 0.5 or S.get('lastLapTime', 0.0) <= 0.0)   # spec 0048
             in_w= P['opp_in_w'] if in_on else OPP_FR_N_IN
@@ -3956,12 +4229,18 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
             hit= tc < P['opp_hit_t'] and abs(c['n'] - y - vlat*tc) < P['opp_hit_w']
         if not hit and (c['hi'] < nm - wl or c['lo'] > nm + wl):
             continue
+        if pl and c.get('tgt') and O.get('pl', PL0)['s'] in (1, 2) and v > c['vo'] + 0.3:
+            # Spec 0055: our sideways distance to the car we attack when we reach it, the move going on until then.
+            sd= O['pl']['sd']
+            tc= max(0.0, c['ds'] - P['opp_len']) / (v - c['vo'])
+            if (y - c['n'])*sd + opp_pl_move(tc, (O['pl']['qt'] - q)*sd, O.get('qv', 0.0)*sd, P['opp_sh_rate'], acc_side[sd]) >= P['opp_pl_clear']:
+                continue
         # Only possibly in our lane (its best estimate is not): stopping distance only, no time gap
         # (the sector cannot place a car 20+ m ahead within a lane; closer, it can).
         t= tg if hit or abs(c['n'] - nm) < wl else 0.0
         g= c['ds'] - P['opp_len'] - P['opp_gap']
         if fr_lim:
-            vs= opp_fr_limit(P, prof, c['ds'] - (ex*c['vo'] if t > 0 else 0.0), c['vo'], t)
+            vs= opp_fr_limit(P, prof, c['ds'] - (ex*c['vo'] if t > 0 else 0.0) - (pl_gap if t > 0 else 0.0), c['vo'], t)
         elif nm_fr:
             vs= opp_fr_limit(P, OPP_NM_PROF, c['ds'], c['vo'], t)     # spec 0053
         else:
@@ -4008,7 +4287,14 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
     # 3. Overtaking.
     side, q_t, lead= 0, 0.0, None
     d_slow, slow_done= None, False
-    if P['opp_pass'] > 0.5 and not offtrack:
+    if pl:
+        at_s, side, q_t, at_l= opp_plan(P, O, G, dfs, cars, rec, y, v, q, lim, n_line, P['opp_sh_rate'], acc_side,
+                                        lambda d: max(OPP_QL_VMIN, map_interp(plan, plan['v'], dfs + d) / 3.6), corner)
+        lead= at_l if side != 0 else None
+        F= O['pl']
+        at_r= (F['why'][1][3], F['why'][1][1], F['why'][1][2], None, None, False, 0.0) if F['why'] is not None else None
+        O['hold']= 0
+    elif P['opp_pass'] > 0.5 and not offtrack:
         nm_d= OPP_INF       # spec 0048: nearest car in our lane we do not attack before the track is known
         for c in cars:
             if c['ds'] <= 0.0 or c['ds'] > P['opp_pass_dist'] or (lead is not None and c['ds'] >= lead['ds']):
@@ -4165,7 +4451,7 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
                     nl= n_line(c['ds'])
                     if c['hi'] >= nl - wl and c['lo'] <= nl + wl:
                         at_l= c
-            if at_l is not None:
+            if at_l is not None and not pl:
                 at_s= 4 if side != 0 else 0
         if at_l is not None and at <= 0.5:
             nl= n_line(at_l['ds'])
@@ -4176,7 +4462,7 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
                     if at_r is None or r[0] > at_r[0]:
                         at_r= r
         if at_l is not None:
-            if side == 0 and at_s > 0:
+            if side == 0 and at_s > 0 and not pl:
                 at_s= 0                 # (gave up this step)
             cv= (lambda x: '' if x is None else float(x))
             st['att_diag']= (
@@ -4193,6 +4479,8 @@ def opp_step(st, P, S, plan, line_pos, speed, v_react, offtrack):
         for c in cars:
             if c['ds'] < -P['opp_side_len'] or c['ds'] > ahead:
                 continue
+            if pl and c['ds'] > P['opp_side_len'] and (c['cl'] is None or c['ds'] - P['opp_side_len'] > c['cl']*P['opp_pl_side_t']):
+                continue                # spec 0055: ahead of us, not beside
             sx= sw                      # spec 0054: more room for a slow (spun) car / while moving toward it
             if P['opp_slow_v'] > 0 and c['vo'] < min(P['opp_slow_v'], 0.5*v):
                 sx+= P['opp_slow_w']
