@@ -8,14 +8,19 @@
 > `python torcs_jm_par.py` (official entry point, port 3001). It runs our driver `drive_example()`
 > from `snakeoil3_gym.py`; `python snakeoil3_gym.py` does the same. Options: `-p PORT`, `--params FILE`, `--log FILE`.
 >
+> **One-file version for the submission:** [submission/WeShowSpeed.py](submission/WeShowSpeed.py), the same driver with
+> its track data inside. A version [without any track data](#prepared-track-data) is next to it.
+>
 > **Livery for the mass start:** [livery/](livery/README.md) (`car1-ow1.rgb`).
 
 # Our driver (WeShowSpeed)
 
-A rule-based driver whose ~60 numeric parameters are tuned by evolution (CMA-ES) on an HPC cluster.
-It reads only the standard SCR sensors (19 track range finders, `angle`, `trackPos`, speeds, rpm,
-wheel spin, damage) and uses only the Python standard library. All parameters live in `DEFAULT_PARAMS`
-at the top of [`snakeoil3_gym.py`](snakeoil3_gym.py); `--params file.json` overrides any subset.
+A rule-based driver whose numeric parameters are tuned by evolution (CMA-ES) on an HPC cluster.
+During the race it reads only the standard SCR sensors (19 track range finders, `angle`, `trackPos`, speeds, rpm,
+wheel spin, damage, opponents) and uses only the Python standard library. There is no neural network or other
+machine learning model in use. All parameters live in `DEFAULT_PARAMS` at the top of
+[`snakeoil3_gym.py`](snakeoil3_gym.py); `--params file.json` overrides any subset.
+On tracks it recognises it also uses [prepared track data](#prepared-track-data).
 
 ## How it drives
 
@@ -29,7 +34,31 @@ at the top of [`snakeoil3_gym.py`](snakeoil3_gym.py); `--params file.json` overr
 | Brakes / throttle | Proportional control with ABS and traction control from wheel spin | [0008](specs/0008-brake-and-params.md) |
 | Gears | By rpm, with protection against 1↔2 hunting under wheel spin | [0017](specs/0017-gearbox-wheelspin-hunting.md) |
 | Recovery | Off-track return and reverse when stuck | [0008](specs/0008-brake-and-params.md) |
-| Experimental (off by default) | Slip-angle control, steer-lock slowdown, racing line outside–apex–outside | [0023](specs/0023-lateral-grip-control.md), [0024](specs/0024-racing-line-clean-fitness.md) |
+| Planned line | A line and speed plan for the whole lap, from the prepared track data or from the map the driver builds itself on lap 1 | [0027](specs/0027-path-tracking-planned-line.md), [0030](specs/0030-track-map-database.md) |
+| Opponents | Keeps its distance to the car ahead, moves aside to overtake, avoids side contact, backs off after a spin | [0041](specs/0041-opponents.md), [0054](specs/0054-fewer-contacts.md) |
+| Experimental (off by default) | Slip-angle control, steer-lock slowdown, small network for overtaking, attack plan | [0023](specs/0023-lateral-grip-control.md), [0042](specs/0042-opponent-net.md), [0055](specs/0055-attack-plan.md) |
+
+## Prepared track data
+
+The driver carries data about the tracks that come with TORCS. We describe it here so that everyone can see what it is.
+
+- **[`maps/track_maps.json`](maps/track_maps.json)**: geometry of 38 stock tracks (curvature, width, height along the lap),
+  computed from the public TORCS track files by [`tools/build_track_maps.py`](tools/build_track_maps.py).
+- **[`maps/track_tune.json`](maps/track_tune.json)**: speed corrections for 19 road tracks, found beforehand by running the
+  driver many times in the simulator ([`tools/tune_tracks.py`](tools/tune_tracks.py),
+  [0049](specs/0049-known-track-tuning.md), [0050](specs/0050-known-track-tuning-pass-2.md)).
+
+The files contain only numbers, no model. The driver is not told which track it is on: on lap 1 it compares the curvature
+and width it measures with the stored tracks and uses the data only when one track clearly fits. On an unknown track it
+drives by its sensors and builds its own map. The simulator, the car and the track files are not changed.
+
+**Version without track data:** [`submission/WeShowSpeed_no_track_data.py`](submission/WeShowSpeed_no_track_data.py) contains
+nothing about any track and learns every track from its sensors ([0052](specs/0052-no-data-fallback.md)). The same mode in the
+normal driver: `--params params/no_data.json`. Three laps from a standing start: Corkscrew 209.3 s (195.2 s with the data),
+Aalborg 203.8 s (189.9 s).
+
+Both files are built from `snakeoil3_gym.py` by [`tools/build_single_file.py`](tools/build_single_file.py)
+([0056](specs/0056-single-file-submission.md), [0057](specs/0057-no-track-data-build.md)); do not edit them by hand.
 
 ## How the parameters were tuned
 
@@ -47,9 +76,19 @@ at the top of [`snakeoil3_gym.py`](snakeoil3_gym.py); `--params file.json` overr
 | hand-tuned (0008) | braking by range finders | Corkscrew 106.7 s |
 | run3 (0015) | first CMA-ES run, 8 tracks | Corkscrew 76.4 s |
 | run4 (0018) | 14 tracks, damage penalty | same speed, damage on alpine-2 243 → 41 |
-| **run7b (0022, submitted)** | per-corner speed + learning over laps, 3-lap training | 15 tracks: −2.7 % time, −66 % damage vs run4; unseen tracks −4.2 % |
+| run7b (0022) | per-corner speed + learning over laps, 3-lap training | 15 tracks: −2.7 % time, −66 % damage vs run4; unseen tracks −4.2 % |
+| run22b (0040) | planned line, track data | Corkscrew 72.49 / 67.32 / 67.01 s |
+| **current (0054)** | corrections for 19 tracks, traction control, opponents | Corkscrew 67.78 / 63.70 / 63.82 s |
 
-Local check (Windows, Practice, Corkscrew, 3 laps): **75.83 / 72.03 / 71.87 s, no damage, no off-track.**
+Checked in the TORCS window with the one-file version (Windows, 2026-12-24, [0056](specs/0056-single-file-submission.md)):
+
+| Run | Time | Damage |
+|-----|------|--------|
+| Corkscrew, alone, 3 laps | 195.30 s | 0 |
+| Aalborg, alone, 3 laps | 191.69 s | 0 |
+| Alpine-1, alone, 3 laps | 315.81 s | 14 |
+| Corkscrew, 5 TORCS robots, 5 laps, last on the grid | 337.16 s, finished 1st | 569 |
+
 For reference, the TORCS built-in robot *inferno* on the same car does one Corkscrew lap from a standing
 start in 74.43 s.
 
@@ -58,10 +97,13 @@ start in 74.43 s.
 - **e-track-1 crashes the simulator.** Not a driver error: infinite recursion in the `scr_server`
   range finder code (`sensors.cpp`) at one car position (~785 m). Built-in robots pass it. We may not
   change the simulator, so this is documented in specs [0016](specs/0016-sim-crash-detection.md) and
-  [0018](specs/0018-run4-default-params.md).
+  [0018](specs/0018-run4-default-params.md). With the track data the driver passes this place in most runs; the version
+  without track data does not finish this track.
 - The corner radius estimate assumes noise-free range finders (the TORCS default). With `-noisy`
   sensors use `--params params/run4_best.json`.
-- Racing with opponents has not been tuned yet.
+- Only road tracks are tuned. Ovals are driven cleanly but below the limit; on dirt tracks the car leaves the track
+  now and then, and it does not finish dirt-2.
+- Contacts with opponents still happen, mostly side by side in corners and in the pack on lap 1.
 
 Every change has a spec with the motivation, how it was checked and the measured result:
 [specs/CHANGELOG.md](specs/CHANGELOG.md).
@@ -193,7 +235,9 @@ Versions are pinned in [requirements.txt](requirements.txt).
 
 - Driving logic in `snakeoil3_gym.py`: `drive_example()` (steering, braking by range finders,
   ABS/TCS, gear shifting by rpm, recovery, corner radius estimate, learning over laps, wall guard,
-  slip control, racing line), `DEFAULT_PARAMS` / `--params`, telemetry logger `--log`.
+  slip control, planned line, track recognition, racing with opponents), `DEFAULT_PARAMS` / `--params`,
+  telemetry logger `--log`.
+- `maps/track_tune.json`, `tools/`, the one-file versions in `submission/`.
 - `fitness.py` — multi-track evaluation of a parameter set; `train_cma.py` — CMA-ES optimizer;
   tuned parameter sets in `params/`.
 - `hpc/` — container definition, SLURM scripts and setup for the HPC cluster.
