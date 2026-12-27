@@ -46,7 +46,9 @@ The driver carries data about the tracks that come with TORCS. We describe it he
   computed from the public TORCS track files by [`tools/build_track_maps.py`](tools/build_track_maps.py).
 - **[`maps/track_tune.json`](maps/track_tune.json)**: speed corrections for 19 road tracks, found beforehand by running the
   driver many times in the simulator ([`tools/tune_tracks.py`](tools/tune_tracks.py),
-  [0049](specs/0049-known-track-tuning.md), [0050](specs/0050-known-track-tuning-pass-2.md)).
+  [0049](specs/0049-known-track-tuning.md), [0050](specs/0050-known-track-tuning-pass-2.md)). Eight of these tracks have
+  a second, faster set, used only while no other car is seen on the track, as in qualifying
+  ([0059](specs/0059-solo-track-corrections.md)).
 
 The files contain only numbers, no model. The driver is not told which track it is on: on lap 1 it compares the curvature
 and width it measures with the stored tracks and uses the data only when one track clearly fits. On an unknown track it
@@ -54,8 +56,8 @@ drives by its sensors and builds its own map. The simulator, the car and the tra
 
 **Version without track data:** [`submission/WeShowSpeed_no_track_data.py`](submission/WeShowSpeed_no_track_data.py) contains
 nothing about any track and learns every track from its sensors ([0052](specs/0052-no-data-fallback.md)). The same mode in the
-normal driver: `--params params/no_data.json`. Three laps from a standing start: Corkscrew 209.3 s (195.2 s with the data),
-Aalborg 203.8 s (189.9 s).
+normal driver: `--params params/no_data.json`. Three laps from a standing start: Corkscrew 209.3 s (193.9 s with the data),
+Aalborg 203.8 s (188.1 s).
 
 Both files are built from `snakeoil3_gym.py` by [`tools/build_single_file.py`](tools/build_single_file.py)
 ([0056](specs/0056-single-file-submission.md), [0057](specs/0057-no-track-data-build.md)); do not edit them by hand.
@@ -78,16 +80,17 @@ Both files are built from `snakeoil3_gym.py` by [`tools/build_single_file.py`](t
 | run4 (0018) | 14 tracks, damage penalty | same speed, damage on alpine-2 243 → 41 |
 | run7b (0022) | per-corner speed + learning over laps, 3-lap training | 15 tracks: −2.7 % time, −66 % damage vs run4; unseen tracks −4.2 % |
 | run22b (0040) | planned line, track data | Corkscrew 72.49 / 67.32 / 67.01 s |
-| **current (0054)** | corrections for 19 tracks, traction control, opponents | Corkscrew 67.78 / 63.70 / 63.82 s |
+| 0054 | corrections for 19 tracks, traction control, opponents | Corkscrew 67.78 / 63.70 / 63.82 s |
+| **current (0059)** | faster corrections on 8 tracks when alone | Corkscrew 67.32 / 63.29 / 63.24 s |
 
-Checked in the TORCS window with the one-file version (Windows, 2026-12-24, [0056](specs/0056-single-file-submission.md)):
+Checked in the TORCS window with the one-file version (Windows, 2026-12-27, [0059](specs/0059-solo-track-corrections.md)):
 
 | Run | Time | Damage |
 |-----|------|--------|
-| Corkscrew, alone, 3 laps | 195.30 s | 0 |
-| Aalborg, alone, 3 laps | 191.69 s | 0 |
-| Alpine-1, alone, 3 laps | 315.81 s | 14 |
-| Corkscrew, 5 TORCS robots, 5 laps, last on the grid | 337.16 s, finished 1st | 569 |
+| Corkscrew, alone, 3 laps | 194.34 s | 0 |
+| Aalborg, alone, 3 laps | 189.43 s | 0 |
+| Ole-road-1, alone, 3 laps | 291.02 s | 20 |
+| Corkscrew, 5 TORCS robots, 5 laps, last on the grid | 336.84 s, finished 1st | 578 |
 
 For reference, the TORCS built-in robot *inferno* on the same car does one Corkscrew lap from a standing
 start in 74.43 s.

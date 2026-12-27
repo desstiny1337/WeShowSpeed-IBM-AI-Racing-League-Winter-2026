@@ -432,6 +432,8 @@ DEFAULT_PARAMS= {
     'map_tune_q': 1.0,          # > 0.5 -> while the line is shifted for another car (rival_observe()) the speeds of a
                                 # corrected track are those of spec 0048 on the same line where the corrected ones are
                                 # higher: they were found for the line without a shift.
+    'map_tune_solo': 1.0,       # > 0.5 -> spec 0059: no other car seen until the plan is ready (solo_observe()) -> the faster
+                                # entry 'solo' of the track is used, if it has one, to the end; 0 = always the entry for races.
     # -- Opponents (spec 0041, opp_step()). The 'opponents' sensor (36 sectors of 10 deg, distance of
     #    the nearest car between centres) is turned into cars in the track frame: along-track distance
     #    ds (m, > 0 = ahead), an interval of lateral positions (the sector is 10 deg wide, so a car far
@@ -735,6 +737,7 @@ MAP_VERT_KMIN= 2e-4        # 1/m, |vertical curvature| below this (R > 5 km) get
 # straight ahead is the border of sectors 17 and 18; 200 = no car.
 OPP_SECTORS= 36
 OPP_SECTOR_DEG= 10.0
+OPP_RANGE_MAX= 200.0       # m, sensor limit (spec 0059).
 OPP_DT= 0.02               # s per step.
 OPP_MATCH_D= 3.0           # m, a car seen now is the one seen last step in a sector at most OPP_MATCH_DI away
 OPP_MATCH_DI= 2            # whose distance differs by less than this (nearest such).
@@ -1833,6 +1836,24 @@ def rival_observe(st, P, S):
         st['near']= max(1, int(P['rival_hold']))
     elif st.get('near', 0) > 0:
         st['near']-= 1
+
+def solo_observe(st, P, S):
+    '''Spec 0059: st['race'] = '' while the car is certainly alone, else the reason; once set it stays for the run.
+    Alone: all sectors of 'opponents' read the sensor limit (no car within OPP_RANGE_MAX) and we are first.
+    Anything unclear (sensor missing, incomplete, not numbers) counts as a race.'''
+    if st.get('race'):
+        return
+    o, pos= S.get('opponents'), S.get('racePos')
+    if type(o) is not list or len(o) != OPP_SECTORS or any(type(x) is not float for x in o) or type(pos) is not float:
+        st['race']= 'no sensor'
+    elif min(o) < OPP_RANGE_MAX:
+        st['race']= 'car at %.0f m' % min(o)
+    elif pos > 1:
+        st['race']= 'place %d' % pos
+    else:
+        st['race']= ''
+        return
+    st['race']+= ' (distRaced %.0f m)' % S.get('distRaced', 0.0)
 
 def learn_observe(st, P, S, reversing):
     '''Learning over laps (spec 0020): bookkeeping of one step. Detects a new
@@ -3084,7 +3105,7 @@ def mapdb_plan_job(D, t, P, M):
     D['vert']= (vs, vc, binw, L) if vs else None
     if P['map_tune'] > 0 and D['track'] in MAPTUNE:     # no entry -> not one step different from spec 0048
         yield
-        D['tune']= tune_bins(D['track'], N, binw, L, P)     # spec 0049, a step of its own (a few ms)
+        D['tune']= tune_bins(D['track'], N, binw, L, P, D.get('solo'))     # spec 0049, a step of its own (a few ms)
         yield
     Md= mapdb_map(D, P, M)
     yield
@@ -3171,33 +3192,47 @@ def maptune_load(path=None):
     '''Spec 0049: read the prepared track corrections (default MAPTUNE_FILE) into the module global MAPTUNE:
     {name: {'len': lap length (m), 's': points along the lap (m, rising), 'f': grip factor, 'b': braking factor,
     'm': change of path_margin (m) at the points}}. Spec 0050, optional: 'k' = factor of map_tune_k for this track,
-    'below' = map_below for this track. Missing / unreadable file or a bad entry -> without it.'''
+    'below' = map_below for this track. Missing / unreadable file or a bad entry -> without it.
+    Spec 0059, optional: 'solo' = a second entry (same keys, 'len' of the track) for driving alone; a bad one is left out.'''
     global MAPTUNE
     T= {}
+    def entry(t, length):
+        e= {k: [float(x) for x in t[k]] for k in ('s', 'f', 'b', 'm')}
+        e['len']= length
+        e['k']= float(t.get('k', 1.0))
+        e['below']= float(t['below']) if 'below' in t else None
+        n= len(e['s'])
+        if (n > 0 and all(len(e[k]) == n for k in ('f', 'b', 'm')) and 0.0 <= e['s'][0] and e['s'][-1] < e['len']
+                and all(a < b for a, b in zip(e['s'], e['s'][1:])) and min(e['f'] + e['b']) > 0
+                and all(math.isfinite(x) for k in ('f', 'b', 'm') for x in e[k])
+                and math.isfinite(e['k']) and e['k'] > 0 and (e['below'] is None or e['below'] >= 0)):
+            return e
+        return None
     try:
         with open(path or MAPTUNE_FILE, encoding='utf-8') as fh:
             data= json.load(fh)['tracks']
         for name, t in data.items():
-            e= {k: [float(x) for x in t[k]] for k in ('s', 'f', 'b', 'm')}
-            e['len']= float(t['len'])
-            e['k']= float(t.get('k', 1.0))
-            e['below']= float(t['below']) if 'below' in t else None
-            n= len(e['s'])
-            if (n > 0 and all(len(e[k]) == n for k in ('f', 'b', 'm')) and 0.0 <= e['s'][0] and e['s'][-1] < e['len']
-                    and all(a < b for a, b in zip(e['s'], e['s'][1:])) and min(e['f'] + e['b']) > 0
-                    and all(math.isfinite(x) for k in ('f', 'b', 'm') for x in e[k])
-                    and math.isfinite(e['k']) and e['k'] > 0 and (e['below'] is None or e['below'] >= 0)):
+            e= entry(t, float(t['len']))
+            if e is not None:
                 T[name]= e
+                if 'solo' in t:
+                    try:
+                        e['solo']= entry(t['solo'], e['len'])
+                    except (ValueError, KeyError, TypeError, AttributeError):
+                        e['solo']= None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         T= {}
     MAPTUNE= T
     return T
 
-def tune_bins(name, N, binw, L, P):
+def tune_bins(name, N, binw, L, P, solo=False):
     '''Spec 0049: prepared corrections of track `name` per map bin: (grip factors, braking factors, changes of
     path_margin (m)), linear between the points around the lap, weighted by map_tune (0 = none, 1 = full), the
-    grip also times map_tune_k. None if the track has no entry (or one for another lap length).'''
+    grip also times map_tune_k. None if the track has no entry (or one for another lap length).
+    Spec 0059: solo -> from its entry 'solo'.'''
     e= (MAPTUNE if MAPTUNE is not None else maptune_load()).get(name)
+    if solo and e is not None:
+        e= e['solo']
     if e is None or abs(e['len'] - L) > MAPDB_LEN_TOL:
         return None
     w= clip(P['map_tune'], 0.0, 1.0)
@@ -3313,6 +3348,8 @@ def mapdb_observe(st, P, M, S, samples, lap_len):
                         D['state']= 'build'
                         st['track_width']= t['width']
                         M['track_len']= t['len']
+                        # Spec 0059: once the plan is ready, its entry stays to the end of the run (also at lap lines).
+                        D['solo']= st.get('race') == '' and (MAPTUNE or {}).get(best, {}).get('solo') is not None
                         D['job']= mapdb_plan_job(D, t, P, M)
                         D['win']= [0.0, 0, S.get('distRaced', 0.0)]
             if D['state'] == 'search' and turned >= MAPDB_TURN_GIVEUP:
@@ -3331,6 +3368,9 @@ def mapdb_observe(st, P, M, S, samples, lap_len):
             D['win']= [0.0, 0, S.get('distRaced', 0.0)]
             if rms > MAPDB_FAIL_K*P['map_db_tol']:
                 mapdb_drop(st, P, M, D, 'map does not fit')
+    if D['state'] == 'build' and D['solo'] and st.get('race'):
+        D['solo']= False            # spec 0059: another car seen while the plan is made: again, with the entry for races
+        D['job']= mapdb_plan_job(D, MAPDB[D['track']], P, M)
     if D['state'] == 'build' and M.get('job') is None:
         try:
             next(D['job'])
@@ -4681,6 +4721,8 @@ def drive_example(c, params=None):
     if learning:               # spec 0020: lap / bad-event bookkeeping
         learn_observe(st, P, S, st['reverse'] > 0)
     if map_on:                  # spec 0026: track map, grip factors, plan per lap
+        if P['map_tune_solo'] > 0.5 and P['map_db'] > 1.5 and P['map_tune'] > 0:
+            solo_observe(st, P, S)  # spec 0059
         map_observe(st, P, S, st['reverse'] > 0)
     if 'diag' in st:            # spec 0027: --log diagnostics of this step only
         st['diag']= None
@@ -4775,6 +4817,8 @@ def drive_example(c, params=None):
             # Spec 0050: a corrected plan may also be much slower than the reactive target ('below' of the entry);
             # plan['alt'] is missing in the speeds for a shifted line (above): there as in spec 0048.
             e= MAPTUNE[st['mapdb']['track']]
+            if st['mapdb'].get('solo'):
+                e= e['solo']        # spec 0059
             if e['below'] is not None:
                 below= max(below, e['below'])
         v_target= clip(v_plan, v_target - below, v_target + P['map_margin'])
@@ -5249,6 +5293,10 @@ def main():
         # Runs on normal end, server shutdown and Ctrl+C alike.
         if logger is not None:
             logger.close()
+        st= C.__dict__.get('_drive_state', {})
+        if st.get('race') is not None:  # spec 0059
+            print('other cars: %s, corrections: %s' % (st['race'] or 'none seen, driven alone',
+                                                       'solo' if st.get('mapdb', {}).get('solo') else 'race'))
         if resync or pert is not None:
             print('client_resync: %d answers not sent (server already timed out)%s' % (
                 resyncs, '' if pert is None else '; perturb stalls %d, holds %d, timeout events %d, final delay %d'
