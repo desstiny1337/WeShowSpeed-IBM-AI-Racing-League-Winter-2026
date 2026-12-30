@@ -1,0 +1,596 @@
+{
+ "tag": "es_map",
+ "git": null,
+ "seed": 7,
+ "generations_done": 22,
+ "names": [
+  "mu",
+  "brake_scale",
+  "crest_k",
+  "dip_a",
+  "surf_pow",
+  "margin_open",
+  "margin_wall",
+  "margin_pit",
+  "df",
+  "v_scale",
+  "look_t",
+  "t_lead",
+  "k_e",
+  "k_acc_m",
+  "k_brk_m",
+  "brake_dead_m",
+  "dev_max",
+  "fb_m"
+ ],
+ "theta": [
+  0.6221357252807004,
+  0.4396725718065508,
+  0.1541032620589851,
+  0.012659658742022808,
+  0.6595800313308957,
+  0.5365096698341392,
+  0.17471159114559176,
+  0.2725237184459731,
+  0.421091063105121,
+  0.6098074555581285,
+  0.07385199167257923,
+  0.14743099954583544,
+  0.1193940763291373,
+  0.38196820861486425,
+  0.22726585908076682,
+  0.18959028256519023,
+  0.4923781697525832,
+  0.2023449333332934
+ ],
+ "driver": "map",
+ "overrides": {
+  "mu": 2.029213711923265,
+  "df": 0.0016491200052656083,
+  "geom_c": 4.235289544477891,
+  "geom_a": 0.7461081193730763,
+  "a_brake": 21.137873596183105,
+  "df_brake": 0.001254337792778097,
+  "d_margin": 7.24596204607522,
+  "v_corner_min": 10.029145580868258,
+  "look_t": 0.8064362735324584,
+  "look_min": 14.1617817072257,
+  "look_max": 79.32951616360637,
+  "group_frac": 0.8816912901377284,
+  "k_pos": 0.5153030444042216,
+  "k_ang": 1.2779494720376419,
+  "edge_pos": 0.8374850391677817,
+  "k_edge": 2.209428552666701,
+  "steer_rate": 0.09042757069339083,
+  "edge_v": 0.6780304490991771,
+  "k_lat": 0.21065608724825519,
+  "grip_margin": 0.0,
+  "k_comb": 0.019794065917237574,
+  "comb_min": 0.2993319360589235,
+  "geom_e": 1.3267620262570414,
+  "edge_rmin": 19.13575645957122,
+  "k_acc": 0.10245665260487294,
+  "k_brk": 0.2859407236962701,
+  "abs_slip": 0.11940656273624135,
+  "k_fc": 0.0,
+  "tcs_slip": 0.13537761666330167
+ },
+ "map_overrides": {
+  "mu": 2.1354950076964903,
+  "brake_scale": 1.0198362859032755,
+  "crest_k": 1.3082065241179701,
+  "dip_a": 12.354470444776638,
+  "surf_pow": 0.9893700469963436,
+  "margin_open": 1.7120664387180367,
+  "margin_wall": 1.514480864062065,
+  "margin_pit": 2.4538330145609057,
+  "df": 0.001263273189315363,
+  "v_scale": 1.0097653420004633,
+  "look_t": 0.2906185954199186,
+  "t_lead": 0.05897239981833418,
+  "k_e": 0.017909111449370595,
+  "k_acc_m": 2.218856938766889,
+  "k_brk_m": 0.4954456168049969,
+  "brake_dead_m": 0.2843854238477853,
+  "dev_max": 4.223323594134041,
+  "fb_m": 120.82072666665269
+ },
+ "best_score": 1.0008165857162181,
+ "base_score": 1.0857692669507348,
+ "best_gen": 21,
+ "tracks_train": {
+  "corkscrew": 2.0,
+  "aalborg": 1.0,
+  "e-track-3": 1.0,
+  "g-track-2": 1.0,
+  "ole-road-1": 1.0,
+  "e-track-4": 1.0,
+  "brondehach": 1.0,
+  "alpine-2": 1.0,
+  "wheel-2": 1.0
+ },
+ "tracks_heldout": [
+  "alpine-1",
+  "eroad",
+  "wheel-1",
+  "street-1",
+  "e-track-6",
+  "g-track-1"
+ ],
+ "laps": 2,
+ "t_ref": {
+  "corkscrew": 71.94,
+  "aalborg": 65.88,
+  "e-track-3": 77.79,
+  "g-track-2": 47.92,
+  "ole-road-1": 116.31,
+  "e-track-4": 95.7,
+  "brondehach": 74.83,
+  "alpine-2": 85.07,
+  "wheel-2": 102.56
+ },
+ "nominal_train": {
+  "corkscrew": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 72.0,
+    "lap_times": [
+     76.416,
+     72.0
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.825
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 71.93,
+    "lap_times": [
+     76.378,
+     71.93
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.923
+   }
+  },
+  "aalborg": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 65.772,
+    "lap_times": [
+     70.908,
+     65.772
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.744
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 66.05,
+    "lap_times": [
+     71.314,
+     66.05
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.855
+   }
+  },
+  "e-track-3": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 77.602,
+    "lap_times": [
+     83.416,
+     77.602
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.812
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 77.726,
+    "lap_times": [
+     83.698,
+     77.726
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.856
+   }
+  },
+  "g-track-2": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 48.092,
+    "lap_times": [
+     53.39,
+     48.092
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.813
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 47.906,
+    "lap_times": [
+     53.234,
+     47.906
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.883
+   }
+  },
+  "ole-road-1": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 105.524,
+    "lap_times": [
+     111.774,
+     105.524
+    ],
+    "damage": 16.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.808
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 106.16,
+    "lap_times": [
+     112.542,
+     106.16
+    ],
+    "damage": 45.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.889
+   }
+  },
+  "e-track-4": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 96.626,
+    "lap_times": [
+     103.098,
+     96.626
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.849
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 95.682,
+    "lap_times": [
+     102.304,
+     95.682
+    ],
+    "damage": 48.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.88
+   }
+  },
+  "brondehach": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 75.272,
+    "lap_times": [
+     80.87,
+     75.272
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.789
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 74.822,
+    "lap_times": [
+     80.638,
+     74.822
+    ],
+    "damage": 13.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.879
+   }
+  },
+  "alpine-2": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 85.258,
+    "lap_times": [
+     91.134,
+     85.258
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.725
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 85.046,
+    "lap_times": [
+     90.876,
+     85.046
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.877
+   }
+  },
+  "wheel-2": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 101.304,
+    "lap_times": [
+     106.284,
+     101.304
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.78
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 101.952,
+    "lap_times": [
+     107.11,
+     101.952
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.999
+   }
+  }
+ },
+ "config": {
+  "tag": "es_map",
+  "seed": 7,
+  "backend": "cluster",
+  "tune": null,
+  "train": {
+   "corkscrew": 2.0,
+   "aalborg": 1.0,
+   "e-track-3": 1.0,
+   "g-track-2": 1.0,
+   "ole-road-1": 1.0,
+   "e-track-4": 1.0,
+   "brondehach": 1.0,
+   "alpine-2": 1.0,
+   "wheel-2": 1.0
+  },
+  "heldout": [
+   "alpine-1",
+   "eroad",
+   "wheel-1",
+   "street-1",
+   "e-track-6",
+   "g-track-1"
+  ],
+  "laps": 2,
+  "pairs": 8,
+  "sigma": 0.05,
+  "lr": 0.03,
+  "generations": 22,
+  "elite_every": 5,
+  "jitter": 0.01,
+  "t_ref": {
+   "corkscrew": 71.94,
+   "aalborg": 65.88,
+   "e-track-3": 77.79,
+   "g-track-2": 47.92,
+   "ole-road-1": 116.31,
+   "e-track-4": 95.7,
+   "brondehach": 74.83,
+   "alpine-2": 85.07,
+   "wheel-2": 102.56
+  },
+  "penalty": {
+   "damage": 0.005,
+   "out": 1.0,
+   "margin_start": 0.9,
+   "margin": 3.0
+  },
+  "max_steps": 30000,
+  "run_dir": "/mnt/home/pahrke883/ws_pilot/runs/es/es_map",
+  "models_dir": null,
+  "exchange": "/mnt/home/pahrke883/ws_pilot/runs/es/es_map/exchange",
+  "stall_s": 1200,
+  "deadline": 1796387393.0,
+  "driver": "map",
+  "base_params": "ws_pilot/models/es_full2_best.json"
+ },
+ "time": "2026-12-04 11:55:21",
+ "heldout": {
+  "alpine-1": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 117.834,
+    "lap_times": [
+     122.112,
+     117.834
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.836
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 117.736,
+    "lap_times": [
+     121.954,
+     117.736
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.858
+   },
+   "cost_best": 1.0008323707277298,
+   "cost_default": 1.0
+  },
+  "eroad": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 57.94,
+    "lap_times": [
+     63.99,
+     57.94
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.781
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 57.716,
+    "lap_times": [
+     63.838,
+     57.716
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.853
+   },
+   "cost_best": 1.0038810728394205,
+   "cost_default": 1.0
+  },
+  "wheel-1": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 74.986,
+    "lap_times": [
+     80.812,
+     74.986
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.789
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 74.846,
+    "lap_times": [
+     80.686,
+     74.846
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.871
+   },
+   "cost_best": 1.0018705074419474,
+   "cost_default": 1.0
+  },
+  "street-1": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 70.164,
+    "lap_times": [
+     75.67,
+     70.164
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.824
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 70.496,
+    "lap_times": [
+     76.188,
+     70.496
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.884
+   },
+   "cost_best": 0.9952905129369043,
+   "cost_default": 1.0
+  },
+  "e-track-6": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 75.768,
+    "lap_times": [
+     81.648,
+     75.768
+    ],
+    "damage": 3.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.81
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 75.774,
+    "lap_times": [
+     81.652,
+     75.774
+    ],
+    "damage": 3.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.876
+   },
+   "cost_best": 1.0149208171668382,
+   "cost_default": 1.015
+  },
+  "g-track-1": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 33.958,
+    "lap_times": [
+     39.166,
+     33.958
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.798
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 33.902,
+    "lap_times": [
+     39.134,
+     33.902
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.877
+   },
+   "cost_best": 1.001651819951625,
+   "cost_default": 1.0
+  }
+ }
+}

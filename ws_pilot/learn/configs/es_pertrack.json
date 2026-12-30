@@ -1,0 +1,9 @@
+{"tag": "es_pertrack", "backend": "cluster", "driver": "map", "seed": 11,
+ "start": "ws_pilot/models/es_map_best.json", "tune": "auto",
+ "tracks": ["corkscrew", "aalborg", "alpine-1", "alpine-2", "brondehach", "e-track-2", "e-track-3", "e-track-4", "e-track-6", "eroad",
+            "forza", "g-track-1", "g-track-2", "g-track-3", "ole-road-1", "ruudskogen", "spring", "street-1", "wheel-1", "wheel-2"],
+ "laps": 3, "pairs": 8, "generations": 12, "elite_every": 4, "sigma": 0.03, "sigma_max": 0.08, "lr": 0.02, "jitter": 0.01,
+ "fit": {"w_lap1": 2.0, "w_rest": 1.0, "best_frac": 0.5, "w_spread": 3.0},
+ "penalty": {"damage": 0.005, "out": 1.0, "margin_start": 0.9, "margin": 3.0},
+ "max_steps": 30000, "max_steps_track": {"spring": 75000}, "parallel": 5, "stall_s": 1200,
+ "validation": {"variants": [20001, 20002, 20003], "repeats": 1, "min_gain": 0.003, "max_extra_damage": 5.0, "det_tol_s": 0.05}}

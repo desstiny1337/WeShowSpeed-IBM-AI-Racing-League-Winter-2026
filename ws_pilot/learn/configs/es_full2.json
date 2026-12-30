@@ -1,0 +1,5 @@
+{"tag": "es_full2", "backend": "cluster", "seed": 2,
+ "train": {"corkscrew": 2.0, "aalborg": 1.0, "forza": 1.0, "e-track-3": 1.0, "g-track-2": 1.0, "ruudskogen": 1.0},
+ "heldout": ["alpine-1", "eroad", "e-track-6", "g-track-1", "wheel-1", "street-1"],
+ "laps": 2, "pairs": 10, "generations": 20, "elite_every": 5, "sigma": 0.05, "lr": 0.03, "jitter": 0.01, "stall_s": 1200,
+ "penalty": {"damage": 0.005, "out": 1.0, "margin_start": 0.8, "margin": 3.0}}

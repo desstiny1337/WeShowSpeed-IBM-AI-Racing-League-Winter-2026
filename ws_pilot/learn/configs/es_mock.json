@@ -1,0 +1,1 @@
+{"tag": "es_mock", "backend": "mock", "pairs": 8, "generations": 12, "elite_every": 3, "sigma": 0.08, "lr": 0.04}

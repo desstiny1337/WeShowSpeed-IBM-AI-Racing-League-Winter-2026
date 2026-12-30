@@ -1,0 +1,2 @@
+{"tag": "es_trial", "backend": "cluster", "seed": 1, "train": {"corkscrew": 2.0, "aalborg": 1.0, "forza": 1.0},
+ "laps": 2, "pairs": 8, "generations": 14, "elite_every": 4, "sigma": 0.05, "lr": 0.03, "jitter": 0.01}

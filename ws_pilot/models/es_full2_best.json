@@ -1,0 +1,328 @@
+{
+ "tag": "es_full2",
+ "git": null,
+ "seed": 2,
+ "generations_done": 20,
+ "names": [
+  "mu",
+  "df",
+  "geom_c",
+  "geom_a",
+  "a_brake",
+  "df_brake",
+  "d_margin",
+  "v_corner_min",
+  "look_t",
+  "look_min",
+  "look_max",
+  "group_frac",
+  "k_pos",
+  "k_ang",
+  "edge_pos",
+  "k_edge",
+  "steer_rate",
+  "edge_v",
+  "k_lat",
+  "grip_margin",
+  "k_comb",
+  "comb_min",
+  "geom_e",
+  "edge_rmin",
+  "k_acc",
+  "k_brk",
+  "abs_slip",
+  "k_fc",
+  "tcs_slip"
+ ],
+ "theta": [
+  0.8576780932693875,
+  0.4122800013164021,
+  0.17646993492541302,
+  0.16522522939743567,
+  0.7728160938931238,
+  0.31358444819452425,
+  0.24153206820250733,
+  0.09223389003946628,
+  0.6064362735324583,
+  0.458089085361285,
+  0.548105735151182,
+  0.429954158619623,
+  0.5153030444042216,
+  0.8519663146917612,
+  0.7499667537061818,
+  0.4418857105333402,
+  0.22380581738292898,
+  0.5815853063064265,
+  0.21065608724825519,
+  0.0,
+  0.019794065917237574,
+  0.22147992895435945,
+  0.6633810131285207,
+  0.0636270224549418,
+  0.0027296140054143686,
+  0.5445547312686598,
+  0.2776262509449654,
+  0.0,
+  0.3415104666532066
+ ],
+ "overrides": {
+  "mu": 2.029213711923265,
+  "df": 0.0016491200052656083,
+  "geom_c": 4.235289544477891,
+  "geom_a": 0.7461081193730763,
+  "a_brake": 21.137873596183105,
+  "df_brake": 0.001254337792778097,
+  "d_margin": 7.24596204607522,
+  "v_corner_min": 10.029145580868258,
+  "look_t": 0.8064362735324584,
+  "look_min": 14.1617817072257,
+  "look_max": 79.32951616360637,
+  "group_frac": 0.8816912901377284,
+  "k_pos": 0.5153030444042216,
+  "k_ang": 1.2779494720376419,
+  "edge_pos": 0.8374850391677817,
+  "k_edge": 2.209428552666701,
+  "steer_rate": 0.09042757069339083,
+  "edge_v": 0.6780304490991771,
+  "k_lat": 0.21065608724825519,
+  "grip_margin": 0.0,
+  "k_comb": 0.019794065917237574,
+  "comb_min": 0.2993319360589235,
+  "geom_e": 1.3267620262570414,
+  "edge_rmin": 19.13575645957122,
+  "k_acc": 0.10245665260487294,
+  "k_brk": 0.2859407236962701,
+  "abs_slip": 0.11940656273624135,
+  "k_fc": 0.0,
+  "tcs_slip": 0.13537761666330167
+ },
+ "best_score": 0.9724248649386595,
+ "base_score": 1.880295069129408,
+ "best_gen": 19,
+ "tracks_train": {
+  "corkscrew": 2.0,
+  "aalborg": 1.0,
+  "forza": 1.0,
+  "e-track-3": 1.0,
+  "g-track-2": 1.0,
+  "ruudskogen": 1.0
+ },
+ "tracks_heldout": [
+  "alpine-1",
+  "eroad",
+  "e-track-6",
+  "g-track-1",
+  "wheel-1",
+  "street-1"
+ ],
+ "laps": 2,
+ "t_ref": {
+  "corkscrew": 79.974,
+  "aalborg": 76.918,
+  "forza": 87.446,
+  "e-track-3": 88.542,
+  "g-track-2": 53.73,
+  "ruudskogen": 61.466
+ },
+ "nominal_train": {
+  "corkscrew": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 77.38,
+    "lap_times": [
+     81.546,
+     77.38
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.788
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 79.974,
+    "lap_times": [
+     84.216,
+     79.974
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.863
+   }
+  },
+  "aalborg": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 73.844,
+    "lap_times": [
+     79.146,
+     73.844
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.449
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 76.918,
+    "lap_times": [
+     82.404,
+     76.918
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.829
+   }
+  },
+  "forza": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 85.34,
+    "lap_times": [
+     92.068,
+     85.34
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.691
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 87.446,
+    "lap_times": [
+     94.532,
+     87.446
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.85
+   }
+  },
+  "e-track-3": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 86.352,
+    "lap_times": [
+     92.108,
+     86.352
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.728
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 88.542,
+    "lap_times": [
+     99.646,
+     88.542
+    ],
+    "damage": 0.0,
+    "outs": 2,
+    "max_abs_trackPos": 1.791
+   }
+  },
+  "g-track-2": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 52.958,
+    "lap_times": [
+     58.532,
+     52.958
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.396
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 53.73,
+    "lap_times": [
+     59.46,
+     53.73
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.734
+   }
+  },
+  "ruudskogen": {
+   "best": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 60.766,
+    "lap_times": [
+     66.214,
+     60.766
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.729
+   },
+   "default": {
+    "status": "done",
+    "laps_done": 2,
+    "lap_metric": 61.466,
+    "lap_times": [
+     66.906,
+     61.466
+    ],
+    "damage": 0.0,
+    "outs": 0,
+    "max_abs_trackPos": 0.846
+   }
+  }
+ },
+ "config": {
+  "tag": "es_full2",
+  "seed": 2,
+  "backend": "cluster",
+  "tune": null,
+  "train": {
+   "corkscrew": 2.0,
+   "aalborg": 1.0,
+   "forza": 1.0,
+   "e-track-3": 1.0,
+   "g-track-2": 1.0,
+   "ruudskogen": 1.0
+  },
+  "heldout": [
+   "alpine-1",
+   "eroad",
+   "e-track-6",
+   "g-track-1",
+   "wheel-1",
+   "street-1"
+  ],
+  "laps": 2,
+  "pairs": 10,
+  "sigma": 0.05,
+  "lr": 0.03,
+  "generations": 20,
+  "elite_every": 5,
+  "jitter": 0.01,
+  "t_ref": {},
+  "penalty": {
+   "damage": 0.005,
+   "out": 1.0,
+   "margin_start": 0.8,
+   "margin": 3.0
+  },
+  "max_steps": 30000,
+  "run_dir": "/mnt/home/pahrke883/ws_pilot/runs/es/es_full2",
+  "models_dir": null,
+  "exchange": "/mnt/home/pahrke883/ws_pilot/runs/es/es_full2/exchange",
+  "stall_s": 1200,
+  "deadline": 1796328347.0
+ },
+ "time": "2026-12-03 20:28:02"
+}

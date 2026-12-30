@@ -1,0 +1,422 @@
+{
+ "forza": {
+  "accepted": true,
+  "score": 0.971477786406381,
+  "base_score": 1.0034940734629796,
+  "nominal_gain": 0.03174,
+  "worst_gain": 0.02723,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   81.046,
+   75.276,
+   75.166
+  ],
+  "lap_times_start": [
+   83.746,
+   77.968,
+   77.894
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "e-track-6": {
+  "accepted": false,
+  "score": 0.9769589021509315,
+  "base_score": 1.0050406618140562,
+  "nominal_gain": 0.02305,
+  "worst_gain": -0.10789,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   77.712,
+   71.688,
+   71.588
+  ],
+  "lap_times_start": [
+   79.178,
+   74.22,
+   74.138
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "e-track-4": {
+  "accepted": true,
+  "score": 0.9426239407226512,
+  "base_score": 1.0038639733537296,
+  "nominal_gain": 0.05202,
+  "worst_gain": 0.054,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   93.884,
+   88.25,
+   88.148
+  ],
+  "lap_times_start": [
+   100.562,
+   95.048,
+   94.984
+  ],
+  "damage_best": 3.0,
+  "damage_start": 0.0
+ },
+ "e-track-2": {
+  "accepted": true,
+  "score": 0.9897580192791955,
+  "base_score": 2.834542575419243,
+  "nominal_gain": 3.41754,
+  "worst_gain": 3.46511,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   107.358,
+   101.846,
+   101.808
+  ],
+  "lap_times_start": [
+   108.75,
+   103.324,
+   103.202
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "spring": {
+  "accepted": true,
+  "score": 0.9878687012088412,
+  "base_score": 1.008815804300165,
+  "nominal_gain": 0.02066,
+  "worst_gain": 0.02065,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   375.758,
+   370.394,
+   369.16
+  ],
+  "lap_times_start": [
+   384.268,
+   379.236,
+   378.262
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "wheel-1": {
+  "accepted": true,
+  "score": 0.9662986347957463,
+  "base_score": 1.004267138120717,
+  "nominal_gain": 0.03704,
+  "worst_gain": 0.03802,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   75.578,
+   70.58,
+   70.482
+  ],
+  "lap_times_start": [
+   78.498,
+   73.56,
+   73.496
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "street-1": {
+  "accepted": false,
+  "score": 0.9785483005714741,
+  "base_score": 1.0057735696390533,
+  "nominal_gain": 0.02577,
+  "worst_gain": -0.03647,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   71.23,
+   66.624,
+   66.484
+  ],
+  "lap_times_start": [
+   73.134,
+   68.652,
+   68.548
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "ruudskogen": {
+  "accepted": true,
+  "score": 0.9284127232553958,
+  "base_score": 1.002422953357867,
+  "nominal_gain": 0.07133,
+  "worst_gain": 0.06853,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   57.658,
+   52.978,
+   52.95
+  ],
+  "lap_times_start": [
+   62.226,
+   57.666,
+   57.632
+  ],
+  "damage_best": 1.0,
+  "damage_start": 0.0
+ },
+ "g-track-3": {
+  "accepted": true,
+  "score": 0.947900303107472,
+  "base_score": 1.003669144883984,
+  "nominal_gain": 0.05239,
+  "worst_gain": 0.05371,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   56.98,
+   52.914,
+   52.742
+  ],
+  "lap_times_start": [
+   60.398,
+   56.366,
+   56.312
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "g-track-1": {
+  "accepted": true,
+  "score": 0.9802854755963315,
+  "base_score": 1.001612821474162,
+  "nominal_gain": 0.02045,
+  "worst_gain": 0.01987,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   36.424,
+   32.23,
+   32.214
+  ],
+  "lap_times_start": [
+   37.198,
+   32.976,
+   32.98
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "e-track-3": {
+  "accepted": true,
+  "score": 0.9757558822785208,
+  "base_score": 1.0034781968556294,
+  "nominal_gain": 0.02242,
+  "worst_gain": 0.02495,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   78.83,
+   73.784,
+   73.572
+  ],
+  "lap_times_start": [
+   81.08,
+   76.08,
+   76.038
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "alpine-2": {
+  "accepted": true,
+  "score": 0.9792256884423938,
+  "base_score": 1.00476995306131,
+  "nominal_gain": 0.02387,
+  "worst_gain": 0.02508,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   87.106,
+   81.998,
+   81.836
+  ],
+  "lap_times_start": [
+   89.38,
+   84.374,
+   84.288
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "ole-road-1": {
+  "accepted": true,
+  "score": 1.1189580346380281,
+  "base_score": 4.899928089244469,
+  "nominal_gain": 0.05251,
+  "worst_gain": 0.20006,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   110.42,
+   104.924,
+   104.828
+  ],
+  "lap_times_start": [
+   109.334,
+   103.76,
+   103.774
+  ],
+  "damage_best": 21.0,
+  "damage_start": 34.0
+ },
+ "alpine-1": {
+  "accepted": false,
+  "score": 0.9745746275688439,
+  "base_score": 1.0041355389420654,
+  "nominal_gain": 0.02908,
+  "worst_gain": -0.26428,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   114.782,
+   111.27,
+   110.996
+  ],
+  "lap_times_start": [
+   118.612,
+   115.116,
+   114.992
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "wheel-2": {
+  "accepted": true,
+  "score": 0.9666772332569518,
+  "base_score": 1.0037115113657573,
+  "nominal_gain": 0.03592,
+  "worst_gain": 0.03733,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   98.904,
+   94.754,
+   94.644
+  ],
+  "lap_times_start": [
+   102.606,
+   98.524,
+   98.446
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "brondehach": {
+  "accepted": true,
+  "score": 0.9372175126679692,
+  "base_score": 1.0032393374341482,
+  "nominal_gain": 0.06533,
+  "worst_gain": 0.06641,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   73.066,
+   68.214,
+   68.052
+  ],
+  "lap_times_start": [
+   78.262,
+   73.59,
+   73.516
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "corkscrew": {
+  "accepted": true,
+  "score": 0.9703942865365621,
+  "base_score": 1.004328344476963,
+  "nominal_gain": 0.03272,
+  "worst_gain": 0.03442,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   71.01,
+   67.422,
+   67.288
+  ],
+  "lap_times_start": [
+   73.5,
+   70.08,
+   70.01
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "aalborg": {
+  "accepted": true,
+  "score": 0.9930494940333681,
+  "base_score": 1.0018174874360382,
+  "nominal_gain": 0.00718,
+  "worst_gain": 0.00762,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   67.714,
+   63.356,
+   63.256
+  ],
+  "lap_times_start": [
+   68.388,
+   64.134,
+   64.114
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "eroad": {
+  "accepted": false,
+  "score": 0.9681973882822271,
+  "base_score": 1.0030085641687423,
+  "nominal_gain": 0.03441,
+  "worst_gain": -0.05045,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   59.338,
+   54.25,
+   54.178
+  ],
+  "lap_times_start": [
+   61.398,
+   56.54,
+   56.498
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ },
+ "g-track-2": {
+  "accepted": true,
+  "score": 0.9498860211676392,
+  "base_score": 1.0024901510065045,
+  "nominal_gain": 0.05261,
+  "worst_gain": 0.05295,
+  "det_ok": true,
+  "generations_done": 12,
+  "lap_times_best": [
+   49.044,
+   44.214,
+   44.202
+  ],
+  "lap_times_start": [
+   51.53,
+   47.138,
+   47.13
+  ],
+  "damage_best": 0.0,
+  "damage_start": 0.0
+ }
+}
